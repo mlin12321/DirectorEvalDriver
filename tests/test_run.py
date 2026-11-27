@@ -26,12 +26,19 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def drive(tmp_path: Path, mode: str, *more: str) -> tuple[int, dict, dict, Path]:
+def new_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
     subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    return repo
+
+
+def drive(tmp_path: Path, mode: str, *more: str, command: str = "run") -> tuple[int, dict, dict, Path]:
+    repo = tmp_path / "repo"
+    if not repo.exists():
+        new_repo(tmp_path)
     task = tmp_path / "task.md"
     task.write_text("Add the files.\n")
     model = stub_llm.serve(mode, log=tmp_path / "stub.jsonl")
@@ -39,7 +46,7 @@ def drive(tmp_path: Path, mode: str, *more: str) -> tuple[int, dict, dict, Path]
     os.environ["DIRECTOR_API_KEY"] = "stub"
     try:
         code = main(
-            ["run", "--repo", str(repo), "--prompt-file", str(task), "--out", str(out),
+            [command, "--repo", str(repo), "--prompt-file", str(task), "--out", str(out),
              "--sdk", str(SDK), "--model", "openai/stub",
              "--base-url", f"http://127.0.0.1:{model.server_address[1]}/v1",
              "--timeout", "90", "--poll", "0.3", *more]
@@ -62,7 +69,7 @@ def test_a_solo_run_lands_and_reports_no_teams(tmp_path: Path) -> None:
     code, result, usage, repo = drive(tmp_path, "solo")
 
     assert (code, result["outcome"]) == (0, "landed")
-    assert "solo/solo.txt" in files(repo)
+    assert "solo/solo.md" in files(repo)
     assert usage["used_teams"] is False
     assert usage["summary"]["sub_teams_started"] == 0
     assert usage["tool_calls"]["submit_review"] == 1
@@ -76,7 +83,7 @@ def test_a_run_that_splits_reports_its_teams(tmp_path: Path) -> None:
     code, result, usage, repo = drive(tmp_path, "split")
 
     assert (code, result["outcome"]) == (0, "landed")
-    assert {"pkg_alpha/alpha.txt", "pkg_beta/beta.txt"} <= files(repo)
+    assert {"pkg_alpha/alpha.md", "pkg_beta/beta.md"} <= files(repo)
     assert usage["used_teams"] is True
     summary = usage["summary"]
     assert (summary["proposals"], summary["approvals"]) == (1, 1)
@@ -103,3 +110,34 @@ def test_a_run_ends_when_the_shared_budget_is_spent(tmp_path: Path) -> None:
     code, result, _, _ = drive(other, "solo", "--budget-file", str(ledger), "--budget-usd", "1")
     assert (code, result["outcome"]) == (3, "budget")
     assert not (other / "out" / "state").exists()
+
+
+def test_a_queue_is_worked_session_by_session_and_submitted_by_tag(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    repo = new_repo(tmp_path)
+    queue = tmp_path / "TASK_QUEUE.md"
+    queue.write_text("# Tasks\n- M1: See SRS at /srs/M1_SRS.md\n- M2: See SRS at /srs/M2_SRS.md\n")
+
+    def tags() -> set[str]:
+        listed = subprocess.run(["git", "-C", str(repo), "tag"], capture_output=True, text=True)
+        return set(listed.stdout.split())
+
+    def unlock_a_third() -> None:
+        # As the benchmark does: a submission makes a further task available.
+        while "agent-impl-M1" not in tags():
+            time.sleep(0.2)
+        queue.write_text("# Tasks\n- M3: See SRS at /srs/M3_SRS.md\n")
+
+    threading.Thread(target=unlock_a_third, daemon=True).start()
+    code, result, usage, _ = drive(
+        tmp_path, "solo", "--queue", str(queue), "--queue-idle", "4", command="queue"
+    )
+
+    assert (code, result["outcome"]) == (0, "done")
+    assert tags() == {"agent-impl-M1", "agent-impl-M2", "agent-impl-M3"}
+    assert [one["tasks"] for one in result["sessions"]] == [["M1", "M2"], ["M3"]]
+    # The second session ran in the same org, and its agents are counted too.
+    assert usage["tool_calls"]["submit_review"] == 2
+    assert "unseated" not in usage["tool_calls_by_role"]

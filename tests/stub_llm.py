@@ -42,9 +42,9 @@ def _calls(messages: list[dict], name: str) -> int:
 
 def _commit(folder: str, name: str) -> dict:
     command = (
-        f"mkdir -p {folder} && echo 'made by {name}' > {folder}/{name.lower()}.txt"
+        f"mkdir -p {folder} && echo \"made by {name} at $(date +%s%N)\" > {folder}/{name.lower()}.md"
         f" && git add -A && git -c user.name=stub -c user.email=stub@example.com"
-        f" commit -q -m 'Add {name.lower()}.txt' && git log --oneline -1"
+        f" commit -q -m 'Add {name.lower()}.md' && git log --oneline -1"
     )
     return {"tool": "terminal", "args": {"command": command}}
 

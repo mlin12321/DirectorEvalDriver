@@ -15,6 +15,13 @@ and landed in ``REPO`` (or on a timeout). ``OUT`` then holds:
     state/              the server's whole state: every agent's events
 
 ``--resume`` runs a further session of the same org on the same state.
+
+    director-bench queue --queue /e2e_workspace/TASK_QUEUE.md --repo /testbed ...
+
+works through a queue of tasks that grows while it runs (SWE-Milestone): each
+session takes the tasks that are listed and not yet submitted, and when its
+work landed the driver submits them by tagging the checkout. The org and what
+it learned stay from one session to the next.
 """
 
 from __future__ import annotations
@@ -22,6 +29,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -124,7 +133,12 @@ class Run:
         self.log_file.flush()
 
     def open_session(self, api: Api, task: str) -> dict:
-        if self.args.resume:
+        status, org = api.call("GET", "/api/director/org")
+        if status == 200 and org.get("root_id"):
+            if org.get("paused"):
+                # The server ended in the middle of the org's work.
+                api.call("POST", "/api/director/org/resume")
+                self.log("the org was paused; resumed")
             status, body = api.call("POST", "/api/director/org/sessions", {"text": task})
         else:
             settings = {
@@ -264,10 +278,9 @@ class Run:
         trace.close()
         return outcome, session
 
-    def run(self) -> int:
-        task = Path(self.args.prompt_file).read_text()
-        head_at_start = git(self.repo, "rev-parse", "HEAD")
-        started = time.time()
+    def start(self) -> tuple[Server, str] | None:
+        """Start the server, unless the budget is already spent."""
+        head = git(self.repo, "rev-parse", "HEAD")
         server = Server(
             self.sdk, self.state, self.repo, self.out / "server.log",
             self.args.max_concurrent_runs,
@@ -277,27 +290,37 @@ class Run:
             (self.out / "result.json").write_text(
                 json.dumps({"outcome": "budget", "landed": False, "error": "budget spent before start"}, indent=2) + "\n"
             )
-            return 3
-        self.log(f"repo {self.repo} at {head_at_start[:12]}; sdk {sdk_commit(self.sdk)[:12]}")
+            return None
+        self.log(f"repo {self.repo} at {head[:12]}; sdk {sdk_commit(self.sdk)[:12]}")
         server.start()
         self.log(f"director server on {server.url}")
-        api = Api(server.url)
+        return server, head
+
+    def one_session(self, api: Api, server: Server, task: str, head: str) -> tuple[str, dict, str]:
+        """Open a session with the task and watch it to its end."""
         outcome, session, error = "error", {}, ""
         try:
             session = self.open_session(api, task)
             self.log(f"session {session['id']} opened")
-            outcome, session = self.watch(api, session["id"], head_at_start, server.conversations)
-            if outcome in ("budget", "cost_limit"):
-                # At once: every further model call is money over the limit.
-                server.stop()
-                api = None
-            usage = team_usage(api, session, server.conversations, self.price)
+            outcome, session = self.watch(api, session["id"], head, server.conversations)
         except Exception as problem:  # noqa: BLE001 - the run must still report
             error = f"{type(problem).__name__}: {problem}"
             self.log(f"failed: {error}")
-            usage = team_usage(None, session, server.conversations, self.price) if session else {}
-        finally:
+        if outcome in ("budget", "cost_limit"):
+            # At once: every further model call is money over the limit.
             server.stop()
+        return outcome, session, error
+
+    def finish(self, server: Server, outcome: str, error: str, head_at_start: str,
+               started: float, places: dict, more: dict) -> int:
+        """Report on the run from what it left, then stop the server."""
+        api = Api(server.url) if server.process is not None else None
+        usage = team_usage(api, places, server.conversations, self.price) if places else {}
+        server.stop()
+        if self.args.drop_worktrees:
+            # Each is a full checkout; what was accepted is in the repository.
+            shutil.rmtree(self.state / "worktrees", ignore_errors=True)
+            git(self.repo, "worktree", "prune")
         self.cost = run_cost(server.conversations, self.price)
         if self.ledger is not None:
             self.ledger.record(self.cost)
@@ -305,7 +328,7 @@ class Run:
         result = {
             "outcome": outcome,
             "error": error,
-            "landed": outcome == "landed",
+            "landed": outcome in ("landed", "done"),
             "repo": str(self.repo),
             "head_at_start": head_at_start,
             "head_at_end": head,
@@ -314,9 +337,7 @@ class Run:
             "max_depth": self.args.max_depth,
             "resumed": bool(self.args.resume),
             "wall_seconds": round(time.time() - started, 1),
-            "session_id": session.get("id"),
-            "session_status": session.get("status"),
-            "session_review": session.get("review"),
+            **more,
             "usage": usage.get("usage"),
             "cost": round(self.cost, 6),
             "budget": (
@@ -331,16 +352,138 @@ class Run:
         (self.out / "team_usage.json").write_text(json.dumps(usage, indent=2) + "\n")
         self.log(
             f"{outcome}: head {head_at_start[:12]} -> {head[:12]}, "
-            f"used_teams={usage.get('used_teams')}, {result['wall_seconds']}s"
+            f"used_teams={usage.get('used_teams')}, ${self.cost:.2f}, {result['wall_seconds']}s"
         )
-        return {"landed": 0, "budget": 3, "cost_limit": 3}.get(outcome, 1)
+        return {"landed": 0, "done": 0, "budget": 3, "cost_limit": 3}.get(outcome, 1)
+
+    def run(self) -> int:
+        task = Path(self.args.prompt_file).read_text()
+        started = time.time()
+        begun = self.start()
+        if begun is None:
+            return 3
+        server, head = begun
+        outcome, session, error = self.one_session(Api(server.url), server, task, head)
+        return self.finish(
+            server, outcome, error, head, started, session,
+            {
+                "session_id": session.get("id"),
+                "session_status": session.get("status"),
+                "session_review": session.get("review"),
+            },
+        )
+
+    # --- a queue of tasks that grows while the run goes on ---
+
+    def waiting_tasks(self) -> list[tuple[str, str]]:
+        """(id, where its description is) of each listed task not yet submitted."""
+        try:
+            listed = re.findall(
+                r"^- (\S+): See SRS at (\S+)", Path(self.args.queue).read_text(), re.M
+            )
+        except OSError:
+            return []
+        return [
+            (name, where)
+            for name, where in listed
+            if not git(self.repo, "tag", "-l", self.args.tag_prefix + name)
+        ]
+
+    def queue_task(self, tasks: list[tuple[str, str]], rules: str) -> str:
+        listed = "\n".join(f"- {name}: requirements in {where}" for name, where in tasks)
+        return (
+            "Implement the tasks listed here, all of them, in the repository.\n\n"
+            f"{listed}\n\n"
+            "How this run differs from the instructions further down, which were "
+            "written for a single agent:\n"
+            "- Work only on the tasks listed above. Do not poll the task queue and "
+            "do not wait for further tasks: they come as a new request.\n"
+            f"- Never create a git tag. The system submits each task (tag "
+            f"`{self.args.tag_prefix}<task id>`) itself once your work was reviewed, "
+            "accepted and merged; a submission cannot be changed afterwards.\n"
+            "- Commit your work as usual. Only what is committed is merged.\n\n"
+            "--- Instructions of the benchmark ---\n\n"
+            f"{rules}"
+        )
+
+    def run_queue(self) -> int:
+        rules = Path(self.args.prompt_file).read_text()
+        started = time.time()
+        begun = self.start()
+        if begun is None:
+            return 3
+        server, head_at_start = begun
+        api = Api(server.url)
+        record = self.out / "queue_sessions.json"
+        sessions = json.loads(record.read_text()) if record.exists() else []
+        outcome, error = "done", ""
+        quiet_since = time.time()
+        deadline = started + self.args.timeout
+        while True:
+            tasks = self.waiting_tasks()
+            if not tasks:
+                # New tasks appear once the system has taken in a submission.
+                if time.time() - quiet_since > self.args.queue_idle:
+                    self.log("no task has been waiting for a while: done")
+                    break
+                if time.time() > deadline:
+                    outcome = "timeout"
+                    break
+                time.sleep(min(self.args.poll * 5, 15))
+                continue
+            names = [name for name, _ in tasks]
+            self.log(f"tasks waiting: {', '.join(names)}")
+            head = git(self.repo, "rev-parse", "HEAD")
+            self.args.timeout = max(deadline - time.time(), 1)
+            outcome, session, error = self.one_session(api, server, self.queue_task(tasks, rules), head)
+            entry = {"session_id": session.get("id"), "tasks": names, "outcome": outcome,
+                     "review": session.get("review"), "submitted": []}
+            if outcome == "landed":
+                for name in names:
+                    git(self.repo, "tag", self.args.tag_prefix + name)
+                    entry["submitted"].append(name)
+                self.log(f"submitted: {', '.join(names)} at {git(self.repo, 'rev-parse', 'HEAD')[:12]}")
+            sessions.append(entry)
+            record.write_text(json.dumps(sessions, indent=2) + "\n")
+            if outcome != "landed":
+                break
+            outcome, quiet_since = "done", time.time()
+        # Every session's places together, so that each agent is counted where it sat.
+        places: dict = {}
+        if server.process is not None:
+            status, body = api.call("GET", "/api/director/org/sessions")
+            if status == 200 and body:
+                places = {
+                    "team_id": body[0].get("team_id"),
+                    "teams": [team for one in body for team in one.get("teams") or []],
+                }
+        return self.finish(server, outcome, error, head_at_start, started, places,
+                           {"sessions": sessions})
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="director-bench", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
+    queue = commands.add_parser("queue", help="work through a queue of tasks that grows while the run goes on")
+    queue.add_argument("--queue", required=True, help="the queue file, one '- <id>: See SRS at <path>' line per waiting task")
+    queue.add_argument("--tag-prefix", default="agent-impl-", help="a task is submitted by the tag <prefix><id>")
+    queue.add_argument("--queue-idle", type=float, default=600, help="seconds without a waiting task after which the run is done")
     run = commands.add_parser("run", help="run the director on one repository and task")
+    for run in (run, queue):
+        _shared(run)
+    args = parser.parse_args(argv)
+    if not args.sdk:
+        parser.error("--sdk or $DIRECTOR_SDK is required")
+    if not args.model and not args.agent_json:
+        parser.error("--model, $DIRECTOR_MODEL or --agent-json is required")
+    if bool(args.budget_file) != (args.budget_usd is not None):
+        parser.error("--budget-file and --budget-usd go together")
+    runner = Run(args)
+    return runner.run_queue() if args.command == "queue" else runner.run()
+
+
+def _shared(run: argparse.ArgumentParser) -> None:
     run.add_argument("--repo", required=True, help="git repository to work in; its checkout receives the result")
     run.add_argument("--prompt-file", required=True, help="file with the task")
     run.add_argument("--out", required=True, help="directory for the report and the kept state")
@@ -362,15 +505,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--max-concurrent-runs", type=int, default=10, help="agents that may run at once")
     run.add_argument("--timeout", type=float, default=3600, help="seconds until the run is given up")
     run.add_argument("--poll", type=float, default=2.0, help="seconds between looks at the session")
+    run.add_argument("--drop-worktrees", action="store_true", help="remove the agents' checkouts from the kept state at the end")
     run.add_argument("--resume", action="store_true", help="open a further session on the same state")
-    args = parser.parse_args(argv)
-    if not args.sdk:
-        parser.error("--sdk or $DIRECTOR_SDK is required")
-    if not args.model and not args.agent_json:
-        parser.error("--model, $DIRECTOR_MODEL or --agent-json is required")
-    if bool(args.budget_file) != (args.budget_usd is not None):
-        parser.error("--budget-file and --budget-usd go together")
-    return Run(args).run()
 
 
 if __name__ == "__main__":
