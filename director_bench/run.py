@@ -346,6 +346,11 @@ class Run:
                 else None
             ),
             "used_teams": usage.get("used_teams"),
+            # How agents were held to their folders: "sandbox", or "checks"
+            # where the machine has no bubblewrap (as in a task container).
+            "confinement": sorted(
+                {t.get("boundary_enforcement") for t in places.get("teams") or []} - {None}
+            ),
             "escalations_answered_for_the_human": self.answered,
         }
         (self.out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
