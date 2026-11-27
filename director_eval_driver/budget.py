@@ -38,16 +38,25 @@ HIDDEN_PROMPT_TOKENS = 15_000
 _estimates: dict[str, tuple[int, dict]] = {}
 
 
-def _text_size(event: dict) -> int:
-    """Characters of an event that the model reads or writes."""
-    if event.get("kind") == "ACPToolCallEvent":
-        return len(json.dumps(event.get("raw_input") or "")) + len(
-            json.dumps(event.get("raw_output") or event.get("content") or "")
-        )
-    if event.get("kind") in ("MessageEvent", "SystemPromptEvent", "ActionEvent", "ObservationEvent"):
-        return len(json.dumps(event.get("llm_message") or event.get("system_prompt")
+# What one tool result adds to the model's context at most: agents cut long
+# output short, and an edit answers with a line, not with the file (its event
+# carries the whole file for the interface).
+MAX_RESULT_CHARS = 32_000
+EDIT_RESULT_CHARS = 200
+
+
+def _text_size(event: dict) -> tuple[int, int]:
+    """Characters of an event that the model writes, and that it then reads."""
+    kind = event.get("kind")
+    if kind == "ACPToolCallEvent":
+        result = len(json.dumps(event.get("raw_output") or event.get("content") or ""))
+        limit = EDIT_RESULT_CHARS if event.get("tool_kind") == "edit" else MAX_RESULT_CHARS
+        return len(json.dumps(event.get("raw_input") or "")), min(result, limit)
+    if kind in ("MessageEvent", "SystemPromptEvent", "ActionEvent", "ObservationEvent"):
+        size = len(json.dumps(event.get("llm_message") or event.get("system_prompt")
                               or event.get("action") or event.get("observation") or ""))
-    return 0
+        return (size, 0) if event.get("source") == "agent" else (0, size)
+    return 0, 0
 
 
 def estimated_usage(folder: Path) -> dict:
@@ -64,26 +73,29 @@ def estimated_usage(folder: Path) -> dict:
         return known[1]
     context = fresh = 0  # characters the model has seen; of those, not yet read
     used = {"input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0, "llm_calls": 0}
-    steps: set[str] = set()
+    counted: dict[str, tuple[int, int]] = {}  # a tool call has one event per state
     for file in files:
         try:
             event = json.loads(file.read_text())
         except (OSError, ValueError):
             continue
-        size = _text_size(event)
-        if not size:
+        wrote, read = _text_size(event)
+        if not wrote and not read:
             continue
         step = event.get("tool_call_id") or event.get("id")
-        if event.get("source") == "agent" and step not in steps:
-            steps.add(step)
-            read = context // CHARS_PER_TOKEN + HIDDEN_PROMPT_TOKENS
+        before = counted.get(step)
+        if before is None and event.get("source") == "agent":
+            cached = context // CHARS_PER_TOKEN + HIDDEN_PROMPT_TOKENS
             new = fresh // CHARS_PER_TOKEN
-            used["input_tokens"] += read + new
-            used["cache_read_tokens"] += read
-            used["output_tokens"] += size // CHARS_PER_TOKEN
+            used["input_tokens"] += cached + new
+            used["cache_read_tokens"] += cached
             used["llm_calls"] += 1
             context, fresh = context + fresh, 0
-        fresh += size
+        before = before or (0, 0)
+        more_wrote, more_read = max(wrote - before[0], 0), max(read - before[1], 0)
+        counted[step] = (max(wrote, before[0]), max(read, before[1]))
+        used["output_tokens"] += more_wrote // CHARS_PER_TOKEN
+        fresh += more_wrote + more_read
     _estimates[str(folder)] = (len(files), used)
     return used
 
@@ -127,8 +139,11 @@ def conversation_usage(folder: Path, price: tuple[float, float] | None = None) -
         rate = price_of(model, price)
         if rate:
             fresh = max(prompt - read, 0)
-            estimate = (fresh * rate[0] * CACHE_WRITE + read * rate[0] * CACHE_READ
-                        + output * rate[1]) / 1e6
+            if len(rate) > 2:  # the cache-read price is given: no surcharge assumed for writes
+                estimate = (fresh * rate[0] + read * rate[2] + output * rate[1]) / 1e6
+            else:
+                estimate = (fresh * rate[0] * CACHE_WRITE + read * rate[0] * CACHE_READ
+                            + output * rate[1]) / 1e6
             cost = max(cost, estimate)
         total["input_tokens"] += prompt
         total["output_tokens"] += output

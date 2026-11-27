@@ -112,7 +112,7 @@ class Run:
         self.sdk = Path(args.sdk).resolve()
         self.log_file = (self.out / "driver.log").open("a")
         self.price = (
-            (args.price_in, args.price_out)
+            (args.price_in, args.price_out, *([args.price_cache_read] if args.price_cache_read is not None else []))
             if args.price_in is not None and args.price_out is not None
             else None
         )
@@ -507,6 +507,8 @@ def _shared(run: argparse.ArgumentParser) -> None:
     run.add_argument("--budget-usd", type=float, help="the cap of the ledger in dollars")
     run.add_argument("--price-in", type=float, help="dollars per million input tokens, for a model with no known price")
     run.add_argument("--price-out", type=float, help="dollars per million output tokens")
+    run.add_argument("--price-cache-read", type=float,
+                     help="dollars per million cached input tokens (default: a tenth of --price-in, writes at 1.25)")
     run.add_argument("--max-concurrent-runs", type=int, default=10, help="agents that may run at once")
     run.add_argument("--timeout", type=float, default=3600, help="seconds until the run is given up")
     run.add_argument("--poll", type=float, default=2.0, help="seconds between looks at the session")
