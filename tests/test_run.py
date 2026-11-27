@@ -1,0 +1,105 @@
+"""The driver against a real director server and a scripted model: no tokens.
+
+Needs a software-director-sdk checkout with its environment synced, at
+``$DIRECTOR_SDK`` or beside this repository.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+import stub_llm  # noqa: E402
+
+from director_bench.run import main  # noqa: E402
+
+SDK = Path(os.environ.get("DIRECTOR_SDK") or Path(__file__).parents[2] / "software-director-sdk")
+pytestmark = pytest.mark.skipif(
+    not (SDK / ".venv" / "bin" / "agent-server").exists(),
+    reason=f"no synced director SDK at {SDK}",
+)
+
+
+def drive(tmp_path: Path, mode: str, *more: str) -> tuple[int, dict, dict, Path]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    task = tmp_path / "task.md"
+    task.write_text("Add the files.\n")
+    model = stub_llm.serve(mode, log=tmp_path / "stub.jsonl")
+    out = tmp_path / "out"
+    os.environ["DIRECTOR_API_KEY"] = "stub"
+    try:
+        code = main(
+            ["run", "--repo", str(repo), "--prompt-file", str(task), "--out", str(out),
+             "--sdk", str(SDK), "--model", "openai/stub",
+             "--base-url", f"http://127.0.0.1:{model.server_address[1]}/v1",
+             "--timeout", "90", "--poll", "0.3", *more]
+        )
+    finally:
+        model.shutdown()
+    result = json.loads((out / "result.json").read_text())
+    usage = json.loads((out / "team_usage.json").read_text()) if (out / "team_usage.json").exists() else {}
+    return code, result, usage, repo
+
+
+def files(repo: Path) -> set[str]:
+    listed = subprocess.run(
+        ["git", "-C", str(repo), "ls-files"], capture_output=True, text=True, check=True
+    )
+    return set(listed.stdout.split())
+
+
+def test_a_solo_run_lands_and_reports_no_teams(tmp_path: Path) -> None:
+    code, result, usage, repo = drive(tmp_path, "solo")
+
+    assert (code, result["outcome"]) == (0, "landed")
+    assert "solo/solo.txt" in files(repo)
+    assert usage["used_teams"] is False
+    assert usage["summary"]["sub_teams_started"] == 0
+    assert usage["tool_calls"]["submit_review"] == 1
+    # The work is still reviewed by a second agent before it lands.
+    assert usage["summary"]["reviews_given"] == 1
+    # The run's worktrees stay under its own state, whatever the shell sets.
+    assert (tmp_path / "out" / "state" / "worktrees").is_dir()
+
+
+def test_a_run_that_splits_reports_its_teams(tmp_path: Path) -> None:
+    code, result, usage, repo = drive(tmp_path, "split")
+
+    assert (code, result["outcome"]) == (0, "landed")
+    assert {"pkg_alpha/alpha.txt", "pkg_beta/beta.txt"} <= files(repo)
+    assert usage["used_teams"] is True
+    summary = usage["summary"]
+    assert (summary["proposals"], summary["approvals"]) == (1, 1)
+    assert (summary["sub_teams_started"], summary["tasks_given_to_teams"]) == (2, 2)
+    assert summary["deepest_level"] == 1
+    assert usage["tool_calls_by_role"]["session-manager"] == {"approve_teams": 1}
+    assert usage["tool_calls_by_role"]["sub-team-ic"]["submit_review"] == 2
+
+
+def test_a_run_ends_when_the_shared_budget_is_spent(tmp_path: Path) -> None:
+    ledger = tmp_path / "budget.json"
+    # Every scripted call costs dollars at this price, so the first poll is over.
+    code, result, _, repo = drive(
+        tmp_path, "split", "--budget-file", str(ledger), "--budget-usd", "1",
+        "--price-in", "100000", "--price-out", "100000",
+    )
+
+    assert (code, result["outcome"], result["landed"]) == (3, "budget", False)
+    assert json.loads(ledger.read_text())["spent"] >= 1
+
+    # A further run on the same ledger does not start a server at all.
+    other = tmp_path / "second"
+    other.mkdir()
+    code, result, _, _ = drive(other, "solo", "--budget-file", str(ledger), "--budget-usd", "1")
+    assert (code, result["outcome"]) == (3, "budget")
+    assert not (other / "out" / "state").exists()

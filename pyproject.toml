@@ -1,0 +1,22 @@
+[project]
+name = "director-bench"
+version = "0.1.0"
+description = "Headless driver that runs the agent-director as a command-line harness for benchmarks"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+director-bench = "director_bench.run:main"
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["director_bench"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
