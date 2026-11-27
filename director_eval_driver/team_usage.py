@@ -8,6 +8,7 @@ and message threads. Nothing in the director is changed for it.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from director_eval_driver.budget import conversation_usage
@@ -34,6 +35,40 @@ TEAM_TOOLS = {
     "write_contracts": "document",
     "report": "document",
 }
+
+
+_URL = re.compile(r"https?://([A-Za-z0-9.-]+)")
+_LOCAL = ("127.0.0.1", "localhost", "0.0.0.0")
+
+
+def web_lookups(folder: Path) -> list[str]:
+    """What an agent that runs its own tools looked up outside the machine:
+    its web searches and fetches, and the hosts its commands named. A
+    benchmark's answer is often one search away, so a result with lookups is
+    to be read with them."""
+    found: dict[str, None] = {}
+    seen: set[str] = set()
+    for file in sorted((folder / "events").glob("*.json")):
+        try:
+            event = json.loads(file.read_text())
+        except (OSError, ValueError):
+            continue
+        if event.get("kind") != "ACPToolCallEvent" or event.get("tool_call_id") in seen:
+            continue
+        given = event.get("raw_input") or {}
+        kind = event.get("tool_kind")
+        if kind == "fetch" and given.get("url"):
+            found[f"fetch {given['url']}"] = None
+        elif kind == "search" and given.get("searchTerm"):
+            found[f"search {given['searchTerm']}"] = None
+        elif kind == "execute":
+            for host in _URL.findall(str(given.get("command", ""))):
+                if host not in _LOCAL:
+                    found[f"command {host}"] = None
+        else:
+            continue
+        seen.add(event.get("tool_call_id"))
+    return list(found)
 
 
 def _tool_calls(folder: Path) -> dict[str, int]:
@@ -85,11 +120,13 @@ def team_usage(api, session: dict, conversations: Path, price=None) -> dict:
     agents, tools, by_role = [], {}, {}
     totals = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "llm_calls": 0, "cost": 0.0}
     estimated = False
+    looked_up: list[str] = []
     folders = sorted(conversations.iterdir()) if conversations.is_dir() else []
     for folder in folders:
         if not (folder / "base_state.json").exists():
             continue
         calls = _tool_calls(folder)
+        looked_up += web_lookups(folder)
         used = conversation_usage(folder, price)
         place, agent = seat.get(folder.name, ({}, {}))
         if place.get("division_lead"):
@@ -162,6 +199,8 @@ def team_usage(api, session: dict, conversations: Path, price=None) -> dict:
     return {
         # The verdict: a sub-team was given a task and ran agents of its own.
         "used_teams": bool(sub_teams),
+        # Searches, fetches and outside hosts named in commands, by any agent.
+        "web_lookups": looked_up,
         "summary": {
             "agents": len(agents),
             "sub_teams_started": len(sub_teams),

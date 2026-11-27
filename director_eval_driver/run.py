@@ -102,6 +102,15 @@ def agent_request(args: argparse.Namespace) -> dict:
     return {"llm": llm, "tools": [{"name": name} for name in CODE_TOOLS]}
 
 
+NO_WEB = """Rule for every agent that works on this, and for every sub-team (repeat it in
+each task you give one): work from this repository alone. Do not search the web,
+and do not fetch or open anything from outside this machine: not the project's
+own repository, its issues, pull requests or later versions, nor any copy of
+them. Installing the dependencies the repository already names is allowed.
+
+"""
+
+
 class Run:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
@@ -362,7 +371,7 @@ class Run:
         return {"landed": 0, "done": 0, "budget": 3, "cost_limit": 3}.get(outcome, 1)
 
     def run(self) -> int:
-        task = Path(self.args.prompt_file).read_text()
+        task = self.rules() + Path(self.args.prompt_file).read_text()
         started = time.time()
         begun = self.start()
         if begun is None:
@@ -411,8 +420,11 @@ class Run:
             f"{rules}"
         )
 
+    def rules(self) -> str:
+        return NO_WEB if self.args.no_web else ""
+
     def run_queue(self) -> int:
-        rules = Path(self.args.prompt_file).read_text()
+        rules = self.rules() + Path(self.args.prompt_file).read_text()
         started = time.time()
         begun = self.start()
         if begun is None:
@@ -506,6 +518,8 @@ def _shared(run: argparse.ArgumentParser) -> None:
     run.add_argument("--budget-file", help="ledger shared by runs; with --budget-usd, no run goes on once their total reaches it")
     run.add_argument("--budget-usd", type=float, help="the cap of the ledger in dollars")
     run.add_argument("--price-in", type=float, help="dollars per million input tokens, for a model with no known price")
+    run.add_argument("--no-web", action="store_true",
+                     help="tell the agents to work from the repository alone; lookups are reported either way")
     run.add_argument("--price-out", type=float, help="dollars per million output tokens")
     run.add_argument("--price-cache-read", type=float,
                      help="dollars per million cached input tokens (default: a tenth of --price-in, writes at 1.25)")
