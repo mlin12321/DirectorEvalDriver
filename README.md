@@ -76,6 +76,51 @@ override it). What is in flight when a run is killed is still spent, so keep
 the cap below the money that is really there, and set a spend limit on the API
 workspace in the Claude Console as the backstop.
 
+## Agents that are not a LiteLLM model
+
+`--agent-json FILE` gives the org a whole agent instead of `--model`, for
+example Cursor's CLI over ACP:
+
+```json
+{"kind": "ACPAgent", "acp_server": "custom", "acp_command": ["cursor-agent", "acp"],
+ "acp_model": "grok-4.7[context=256k,reasoning_effort=high,fast=true]"}
+```
+
+Such an agent runs its own tools and may report no usage. The driver then
+
+- counts the director's tools from the agent's tool-call events (its own tools
+  appear as `own:<kind>` in `team_usage.json`), and
+- estimates tokens from the text of the events and prices them with
+  `--price-in/--price-out` (dollars per million tokens). `usage.estimated` is
+  true in that case. The figure keeps the budget ledger working; it is not a
+  bill, and a subscription may charge nothing per token.
+
+## Fixed random samples
+
+Both benchmark forks carry a script that draws a sample from a seed, runs the
+director on it under a budget, and prints one table (result, cost, whether
+teams were used):
+
+```bash
+# ParallACT (branch director-runner)
+SEED=20261127 NUM_TASKS=30 BUDGET_USD=20 \
+  AGENT_JSON=running_instances/director_eval/agents/cursor-grok-4.7.json \
+  running_instances/director_eval/run_director_eval.sh
+
+# SWE-Milestone (branch director-agent)
+SEED=20261127 NUM_TASKS=30 BUDGET_USD=20 \
+  AGENT_JSON=trial_configs/director_agents/cursor-grok-4.7.json \
+  AGENT_HOME_FILES=.config/cursor/auth.json \
+  AGENT_DOMAINS=api2.cursor.sh,api2direct.cursor.sh,api3.cursor.sh,agentn.api5.cursor.sh,agent.api5.cursor.sh,repo42.cursor.sh \
+  scripts/run_director_eval.sh
+```
+
+Every setting (seed, number of tasks, scenarios, budget, per-run limit, prices,
+timeouts) is a variable at the top of each script. Without `AGENT_JSON` they
+use `MODEL` and an API key. In SWE-Milestone the agent's program and its login
+file are mounted into the task container, and its hosts are added to the
+container's network whitelist.
+
 ## Tests
 
 ```bash
