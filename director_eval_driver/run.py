@@ -57,6 +57,15 @@ NO_HUMAN = (
 )
 # The most times the driver answers one escalation before it calls the run blocked.
 MOST_ANSWERS = 5
+# Said to an IC whose turn ended with the work neither submitted nor blocked:
+# with a human at the screen, the human would say it.
+NUDGE = (
+    "[no human is watching this run] Your turn ended, but the work is not "
+    "submitted and nothing is escalated, so nothing will wake you. Helpers "
+    "your own tool started in the background do not wake you either: do not "
+    "wait for them. Go on with the task now, and call `submit_review` when it "
+    "is done."
+)
 
 
 class Api:
@@ -133,6 +142,7 @@ class Run:
         self.cost = 0.0
         self.answered: list[dict] = []
         self.answers_of: dict[str, int] = {}
+        self.nudges = 0
         self.stopped_by = ""
 
     def log(self, text: str) -> None:
@@ -254,6 +264,7 @@ class Run:
         seen = ""
         session: dict = {}
         outcome = "timeout"
+        idle_since: float | None = None
         while time.time() < deadline:
             status, body = api.call("GET", f"/api/director/org/sessions/{session_id}")
             if status != 200:
@@ -279,6 +290,23 @@ class Run:
             if not self.answer_waiting(api, session):
                 outcome = self.stopped_by or "blocked"
                 break
+            if session.get("status") != "idle" or session.get("review"):
+                idle_since = None
+            elif idle_since is None:
+                idle_since = time.time()
+            elif time.time() - idle_since > self.args.idle_nudge:
+                idle_since = None
+                self.nudges += 1
+                if self.nudges > MOST_ANSWERS:
+                    self.log("the IC keeps ending its turn without submitting: giving up")
+                    outcome = "blocked"
+                    break
+                status, _ = api.call(
+                    "POST",
+                    f"/api/conversations/{session['conversation_id']}/events",
+                    {"role": "user", "content": [{"type": "text", "text": NUDGE}], "run": True},
+                )
+                self.log(f"the session sat idle without a submission: told the IC to go on ({status})")
             outcome = self.over_budget(conversations)
             if outcome:
                 break
@@ -361,6 +389,7 @@ class Run:
                 {t.get("boundary_enforcement") for t in places.get("teams") or []} - {None}
             ),
             "escalations_answered_for_the_human": self.answered,
+            "times_the_ic_was_told_to_go_on": self.nudges,
         }
         (self.out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         (self.out / "team_usage.json").write_text(json.dumps(usage, indent=2) + "\n")
@@ -518,6 +547,8 @@ def _shared(run: argparse.ArgumentParser) -> None:
     run.add_argument("--budget-file", help="ledger shared by runs; with --budget-usd, no run goes on once their total reaches it")
     run.add_argument("--budget-usd", type=float, help="the cap of the ledger in dollars")
     run.add_argument("--price-in", type=float, help="dollars per million input tokens, for a model with no known price")
+    run.add_argument("--idle-nudge", type=float, default=180,
+                     help="seconds a session may sit idle, unsubmitted, before its IC is told to go on")
     run.add_argument("--no-web", action="store_true",
                      help="tell the agents to work from the repository alone; lookups are reported either way")
     run.add_argument("--price-out", type=float, help="dollars per million output tokens")
