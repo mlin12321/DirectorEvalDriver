@@ -121,6 +121,25 @@ use `MODEL` and an API key. In SWE-Milestone the agent's program and its login
 file are mounted into the task container, and its hosts are added to the
 container's network whitelist.
 
+## Keeping agents off the web
+
+A benchmark task is usually a real change of a public project, so its answer
+is one search away. Three settings, which add up:
+
+- `--no-web` puts a rule at the top of the task (work from the repository
+  alone), and for an agent CLI (`--agent-json` with an `acp_command`) puts
+  `acp_no_web.py` between the SDK and the CLI: the CLI's own web search and
+  fetch run on its provider's servers, and the relay refuses the permission
+  the CLI asks for first. `result.json` lists them under `web_tools_refused`.
+- `--net-allow HOSTS` runs the whole evaluation in a sandbox with no network
+  (bubblewrap) whose only way out is a proxy that connects to those hosts and
+  their subdomains. `result.json` lists what else was tried under
+  `network.refused`. For Cursor's CLI:
+  `api2.cursor.sh,api2direct.cursor.sh,api3.cursor.sh,api5.cursor.sh,repo42.cursor.sh`.
+  `--overlay FILE=PATH` shows FILE at PATH inside the sandbox.
+- `team_usage.json` lists under `web_lookups` every search, fetch and outside
+  host in a command that an agent got through with.
+
 ## Tests
 
 ```bash

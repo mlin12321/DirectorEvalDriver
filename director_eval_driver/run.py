@@ -99,7 +99,12 @@ def git(repo: Path, *args: str) -> str:
 def agent_request(args: argparse.Namespace) -> dict:
     """The ``agent`` of the conversation the org's first IC starts from."""
     if args.agent_json:
-        return json.loads(Path(args.agent_json).read_text())
+        agent = json.loads(Path(args.agent_json).read_text())
+        if args.no_web and agent.get("acp_command"):
+            # Its web tools run on its provider's side: refuse them at the door.
+            relay = Path(__file__).with_name("acp_no_web.py")
+            agent["acp_command"] = [sys.executable, str(relay), *agent["acp_command"]]
+        return agent
     llm: dict = {"model": args.model}
     if args.base_url:
         llm["base_url"] = args.base_url
@@ -143,6 +148,7 @@ class Run:
         self.answered: list[dict] = []
         self.answers_of: dict[str, int] = {}
         self.nudges = 0
+        os.environ["DIRECTOR_EVAL_WEB_REFUSED"] = str(self.out / "web_refused.log")
         self.stopped_by = ""
 
     def log(self, text: str) -> None:
@@ -390,6 +396,8 @@ class Run:
             ),
             "escalations_answered_for_the_human": self.answered,
             "times_the_ic_was_told_to_go_on": self.nudges,
+            "network": self.network(),
+            "web_tools_refused": self.web_refused(),
         }
         (self.out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         (self.out / "team_usage.json").write_text(json.dumps(usage, indent=2) + "\n")
@@ -448,6 +456,24 @@ class Run:
             "--- Instructions of the benchmark ---\n\n"
             f"{rules}"
         )
+
+    def network(self) -> dict | None:
+        """The hosts the run could reach, and what else was tried."""
+        if self.args.net_allow is None:
+            return None
+        log = self.out / "net_refused.log"
+        refused = sorted(set(log.read_text().splitlines())) if log.exists() else []
+        return {"allowed": [h.strip() for h in self.args.net_allow.split(",")], "refused": refused}
+
+    def web_refused(self) -> list[str]:
+        """The web searches and fetches an agent CLI asked for and was refused."""
+        log = self.out / "web_refused.log"
+        if not log.exists():
+            return []
+        return [
+            f"{call.get('title')}: {json.dumps(call.get('input'))[:200]}"
+            for call in map(json.loads, log.read_text().splitlines())
+        ]
 
     def rules(self) -> str:
         return NO_WEB if self.args.no_web else ""
@@ -525,6 +551,16 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--model, $DIRECTOR_MODEL or --agent-json is required")
     if bool(args.budget_file) != (args.budget_usd is not None):
         parser.error("--budget-file and --budget-usd go together")
+    if args.net_allow is not None:
+        from director_eval_driver import netbox
+
+        if netbox.INSIDE not in os.environ:
+            if argv is not None:
+                sys.argv = [sys.argv[0], *argv]
+            return netbox.run_boxed(
+                [h.strip() for h in args.net_allow.split(",")], args.overlay or [], Path(args.out).resolve()
+            )
+        netbox.use_proxy_inside()
     runner = Run(args)
     return runner.run_queue() if args.command == "queue" else runner.run()
 
@@ -547,10 +583,16 @@ def _shared(run: argparse.ArgumentParser) -> None:
     run.add_argument("--budget-file", help="ledger shared by runs; with --budget-usd, no run goes on once their total reaches it")
     run.add_argument("--budget-usd", type=float, help="the cap of the ledger in dollars")
     run.add_argument("--price-in", type=float, help="dollars per million input tokens, for a model with no known price")
+    run.add_argument("--net-allow", metavar="HOSTS",
+                     help="run with no network except these hosts and their subdomains (comma separated; "
+                          "needs bubblewrap). What was refused is listed in result.json.")
+    run.add_argument("--overlay", action="append", metavar="FILE=PATH",
+                     help="with --net-allow: FILE is seen at PATH during the run (e.g. an agent's settings)")
     run.add_argument("--idle-nudge", type=float, default=180,
                      help="seconds a session may sit idle, unsubmitted, before its IC is told to go on")
     run.add_argument("--no-web", action="store_true",
-                     help="tell the agents to work from the repository alone; lookups are reported either way")
+                     help="tell the agents to work from the repository alone, and refuse the web search and "
+                          "fetch of an agent CLI (--agent-json); lookups are reported either way")
     run.add_argument("--price-out", type=float, help="dollars per million output tokens")
     run.add_argument("--price-cache-read", type=float,
                      help="dollars per million cached input tokens (default: a tenth of --price-in, writes at 1.25)")
