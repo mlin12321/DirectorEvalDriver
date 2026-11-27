@@ -1,6 +1,6 @@
 """Run the director on one repository with one task, then report.
 
-    director-bench run --repo REPO --prompt-file TASK.md --out OUT --sdk SDK \
+    director-eval run --repo REPO --prompt-file TASK.md --out OUT --sdk SDK \
         --model anthropic/claude-sonnet-4-5 --api-key-env ANTHROPIC_API_KEY
 
 It starts a director server of its own, opens an org on ``REPO`` with the task,
@@ -16,7 +16,7 @@ and landed in ``REPO`` (or on a timeout). ``OUT`` then holds:
 
 ``--resume`` runs a further session of the same org on the same state.
 
-    director-bench queue --queue /e2e_workspace/TASK_QUEUE.md --repo /testbed ...
+    director-eval queue --queue /e2e_workspace/TASK_QUEUE.md --repo /testbed ...
 
 works through a queue of tasks that grows while it runs (SWE-Milestone): each
 session takes the tasks that are listed and not yet submitted, and when its
@@ -38,9 +38,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from director_bench.budget import Ledger, run_cost
-from director_bench.server import Server, sdk_commit
-from director_bench.team_usage import team_usage
+from director_eval_driver.budget import Ledger, run_cost
+from director_eval_driver.server import Server, sdk_commit
+from director_eval_driver.team_usage import team_usage
 
 CODE_TOOLS = ("terminal", "file_editor", "task_tracker")
 # What the driver says for the human, who is not there.
@@ -467,7 +467,7 @@ class Run:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="director-bench", description=__doc__,
+    parser = argparse.ArgumentParser(prog="director-eval", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     queue = commands.add_parser("queue", help="work through a queue of tasks that grows while the run goes on")

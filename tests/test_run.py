@@ -17,7 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import stub_llm  # noqa: E402
 
-from director_bench.run import main  # noqa: E402
+from director_eval_driver.run import main  # noqa: E402
 
 SDK = Path(os.environ.get("DIRECTOR_SDK") or Path(__file__).parents[2] / "software-director-sdk")
 pytestmark = pytest.mark.skipif(

@@ -30,6 +30,62 @@ PRICES = {
     "claude-haiku-4-5": (1.0, 5.0),
 }
 CACHE_WRITE, CACHE_READ = 1.25, 0.1
+# For an agent that reports no usage at all (Cursor over ACP): characters per
+# token, and the tokens of the agent's own system prompt and tool list, which
+# it sends with every step and the driver never sees.
+CHARS_PER_TOKEN = 4
+HIDDEN_PROMPT_TOKENS = 15_000
+_estimates: dict[str, tuple[int, dict]] = {}
+
+
+def _text_size(event: dict) -> int:
+    """Characters of an event that the model reads or writes."""
+    if event.get("kind") == "ACPToolCallEvent":
+        return len(json.dumps(event.get("raw_input") or "")) + len(
+            json.dumps(event.get("raw_output") or event.get("content") or "")
+        )
+    if event.get("kind") in ("MessageEvent", "SystemPromptEvent", "ActionEvent", "ObservationEvent"):
+        return len(json.dumps(event.get("llm_message") or event.get("system_prompt")
+                              or event.get("action") or event.get("observation") or ""))
+    return 0
+
+
+def estimated_usage(folder: Path) -> dict:
+    """Tokens of a conversation whose agent reports none, from its events.
+
+    Every step of the agent (a tool call or a message of its own) is taken as
+    one model call that reads everything before it from the cache and what is
+    new since the step before at the full price. It is an estimate: the real
+    bill is the provider's.
+    """
+    files = sorted((folder / "events").glob("*.json"))
+    known = _estimates.get(str(folder))
+    if known and known[0] == len(files):
+        return known[1]
+    context = fresh = 0  # characters the model has seen; of those, not yet read
+    used = {"input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0, "llm_calls": 0}
+    steps: set[str] = set()
+    for file in files:
+        try:
+            event = json.loads(file.read_text())
+        except (OSError, ValueError):
+            continue
+        size = _text_size(event)
+        if not size:
+            continue
+        step = event.get("tool_call_id") or event.get("id")
+        if event.get("source") == "agent" and step not in steps:
+            steps.add(step)
+            read = context // CHARS_PER_TOKEN + HIDDEN_PROMPT_TOKENS
+            new = fresh // CHARS_PER_TOKEN
+            used["input_tokens"] += read + new
+            used["cache_read_tokens"] += read
+            used["output_tokens"] += size // CHARS_PER_TOKEN
+            used["llm_calls"] += 1
+            context, fresh = context + fresh, 0
+        fresh += size
+    _estimates[str(folder)] = (len(files), used)
+    return used
 
 
 def price_of(model: str, given: tuple[float, float] | None) -> tuple[float, float] | None:
@@ -49,7 +105,7 @@ def conversation_usage(folder: Path, price: tuple[float, float] | None = None) -
     the tokens that takes every uncached input token as a cache write.
     """
     total = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
-             "cache_write_tokens": 0, "llm_calls": 0, "cost": 0.0, "model": ""}
+             "cache_write_tokens": 0, "llm_calls": 0, "cost": 0.0, "model": "", "estimated": False}
     try:
         state = json.loads((folder / "base_state.json").read_text())
     except (OSError, ValueError):
@@ -61,6 +117,13 @@ def conversation_usage(folder: Path, price: tuple[float, float] | None = None) -
         read = used.get("cache_read_tokens") or 0
         model = metrics.get("model_name") or ""
         cost = metrics.get("accumulated_cost") or 0.0
+        calls = len(metrics.get("token_usages") or [])
+        if not prompt and not output and metrics.get("response_latencies"):
+            # The agent answered but reported no usage.
+            guess = estimated_usage(folder)
+            prompt, output, read = guess["input_tokens"], guess["output_tokens"], guess["cache_read_tokens"]
+            calls = guess["llm_calls"]
+            total["estimated"] = True
         rate = price_of(model, price)
         if rate:
             fresh = max(prompt - read, 0)
@@ -71,7 +134,7 @@ def conversation_usage(folder: Path, price: tuple[float, float] | None = None) -
         total["output_tokens"] += output
         total["cache_read_tokens"] += read
         total["cache_write_tokens"] += used.get("cache_write_tokens") or 0
-        total["llm_calls"] += len(metrics.get("token_usages") or [])
+        total["llm_calls"] += calls
         total["cost"] += cost
         total["model"] = model or total["model"]
     return total

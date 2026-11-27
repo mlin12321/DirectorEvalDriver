@@ -1,4 +1,4 @@
-# director-bench
+# DirectorEvalDriver
 
 Runs the agent-director headlessly, as a command-line harness, so that
 benchmarks can treat it the way they treat `claude` or `codex`. It also reports
@@ -12,9 +12,9 @@ Python standard library.
 ## One run
 
 ```bash
-conda activate director-bench
+conda activate director-eval
 export ANTHROPIC_API_KEY=...
-python -m director_bench run \
+python -m director_eval_driver run \
   --repo /path/to/git/repo --prompt-file task.md --out out/run1 \
   --sdk ../software-director-sdk \
   --model anthropic/claude-sonnet-5-5 --api-key-env ANTHROPIC_API_KEY
@@ -39,7 +39,7 @@ comparison); `--agent-json FILE` replaces the agent (for example an ACP agent);
 `--llm-json '{"reasoning_effort": "high"}'` adds LLM fields;
 `--drop-worktrees` removes the agents' checkouts from the kept state.
 
-`director-bench queue` is the same for a queue of tasks that grows while the
+`director-eval queue` is the same for a queue of tasks that grows while the
 run goes on (SWE-Milestone): each session takes the tasks that wait, and the
 driver submits them by git tag once the work landed.
 
@@ -71,7 +71,7 @@ is a solo run.
 
 The driver counts cost itself on every poll, from the agents' saved usage, and
 takes the larger of the server's figure and its own estimate from tokens
-(`director_bench/budget.py` has the price table; `--price-in/--price-out`
+(`director_eval_driver/budget.py` has the price table; `--price-in/--price-out`
 override it). What is in flight when a run is killed is still spent, so keep
 the cap below the money that is really there, and set a spend limit on the API
 workspace in the Claude Console as the backstop.
@@ -124,7 +124,7 @@ Which scenario means what for the director:
 
 Each turn's `team_usage.json` and `result.json` are kept in the bundle under
 `turns/NN_<agent>/`; the server state is under `.local/director_state/`.
-Other settings: `DIRECTOR_SDK`, `DIRECTOR_BENCH`, `DIRECTOR_COST_LIMIT`,
+Other settings: `DIRECTOR_SDK`, `DIRECTOR_EVAL_DRIVER`, `DIRECTOR_COST_LIMIT`,
 `DIRECTOR_API_KEY_ENV`, `DIRECTOR_BASE_URL` (see `runners.py`).
 
 Setup check without tokens: write a bundle from an instance's gold patches

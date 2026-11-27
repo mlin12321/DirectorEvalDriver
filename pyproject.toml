@@ -1,12 +1,12 @@
 [project]
-name = "director-bench"
+name = "DirectorEvalDriver"
 version = "0.1.0"
 description = "Headless driver that runs the agent-director as a command-line harness for benchmarks"
 requires-python = ">=3.10"
 dependencies = []
 
 [project.scripts]
-director-bench = "director_bench.run:main"
+director-eval = "director_eval_driver.run:main"
 
 [project.optional-dependencies]
 dev = ["pytest"]
@@ -16,7 +16,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["director_bench"]
+packages = ["director_eval_driver"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

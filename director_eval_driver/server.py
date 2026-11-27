@@ -26,7 +26,7 @@ def free_port() -> int:
 def sdk_commit(sdk: Path) -> str:
     """The commit of the SDK checkout the server runs from, or "" for a copy
     that is no git checkout (as in a task container)."""
-    marker = sdk / ".director-bench-commit"
+    marker = sdk / ".director-eval-commit"
     if marker.exists():
         return marker.read_text().strip()
     done = subprocess.run(

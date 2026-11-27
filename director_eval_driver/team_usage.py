@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from director_bench.budget import conversation_usage
+from director_eval_driver.budget import conversation_usage
 
 # The director's own tools, and what calling each one means for teamwork.
 TEAM_TOOLS = {
@@ -38,6 +38,7 @@ TEAM_TOOLS = {
 
 def _tool_calls(folder: Path) -> dict[str, int]:
     counts: dict[str, int] = {}
+    acp: dict[str, str] = {}
     for file in sorted((folder / "events").glob("*.json")):
         try:
             event = json.loads(file.read_text())
@@ -45,6 +46,16 @@ def _tool_calls(folder: Path) -> dict[str, int]:
             continue
         if event.get("kind") == "ActionEvent" and event.get("tool_name"):
             counts[event["tool_name"]] = counts.get(event["tool_name"], 0) + 1
+        elif event.get("kind") == "ACPToolCallEvent":
+            # An agent that runs its own tools (Cursor, Claude Code): one event
+            # per change of a call's state, and the director's tools by name.
+            acp[event.get("tool_call_id")] = (
+                (event.get("raw_input") or {}).get("toolName")
+                if str(event.get("title", "")).startswith("director:")
+                else f"own:{event.get('tool_kind') or 'other'}"
+            ) or str(event.get("title", "")).split(":", 1)[-1].strip()
+    for name in acp.values():
+        counts[name] = counts.get(name, 0) + 1
     return counts
 
 
@@ -73,6 +84,7 @@ def team_usage(api, session: dict, conversations: Path, price=None) -> dict:
 
     agents, tools, by_role = [], {}, {}
     totals = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "llm_calls": 0, "cost": 0.0}
+    estimated = False
     folders = sorted(conversations.iterdir()) if conversations.is_dir() else []
     for folder in folders:
         if not (folder / "base_state.json").exists():
@@ -91,6 +103,7 @@ def team_usage(api, session: dict, conversations: Path, price=None) -> dict:
         _add(by_role.setdefault(role, {}), calls)
         for key in totals:
             totals[key] += used[key]
+        estimated = estimated or used["estimated"]
         agents.append(
             {
                 "conversation_id": folder.name,
@@ -172,7 +185,9 @@ def team_usage(api, session: dict, conversations: Path, price=None) -> dict:
         "sub_teams": sub_teams,
         "sub_teams_never_started": never_started,
         "reviews": reviews,
-        "usage": {**totals, "cost": round(totals["cost"], 6)},
+        # "estimated": the agents reported no usage, so tokens and cost are
+        # worked out from the text of their events.
+        "usage": {**totals, "cost": round(totals["cost"], 6), "estimated": estimated},
         "agents": agents,
         "org_events": events,
         "org_history": history,
