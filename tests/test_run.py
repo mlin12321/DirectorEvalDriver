@@ -270,6 +270,9 @@ def test_work_cut_off_is_put_into_the_checkout_committed_or_not(tmp_path: Path) 
     from director_eval_driver.run import Run
 
     run, usage, repo = scratch_session(tmp_path)
+    # The checkout holds an untracked file of a name the session committed,
+    # as a benchmark's own `./executable` is: the session's takes its place.
+    (repo / "shared.txt").write_text("the benchmark's own\n")
 
     salvaged = Run.salvage(run, usage)
 

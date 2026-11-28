@@ -588,8 +588,8 @@ class Run:
         def step(what: str, where: Path, *args: str) -> str | None:
             done = subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True)
             if done.returncode:
-                said = (done.stderr.strip() or done.stdout.strip()).splitlines()
-                errors.append(f"{what}: {said[-1] if said else 'git exited ' + str(done.returncode)}")
+                said = " ".join((done.stderr.strip() or done.stdout.strip()).split())
+                errors.append(f"{what}: {said or 'git exited ' + str(done.returncode)}")
                 self.log(f"salvage failed: {errors[-1]}")
                 return None
             return done.stdout.strip()
@@ -641,8 +641,15 @@ class Run:
                 else:
                     result["merged"].append(team)
         before = git(self.repo, "rev-parse", "HEAD")
-        if step("bring the session's work into the checkout", self.repo, "merge", "-q", "--ff-only",
-                session_branch) is not None:
+        # The checkout takes the session's tree as it is: a file an agent
+        # committed replaces an untracked one of that name in the checkout
+        # (a benchmark's own `./executable`), which a merge would refuse.
+        if (
+            step("check that the session's work follows the checkout's", self.repo,
+                 "merge-base", "--is-ancestor", "HEAD", session_branch) is not None
+            and step("bring the session's work into the checkout", self.repo,
+                     "reset", "-q", "--hard", session_branch) is not None
+        ):
             head = git(self.repo, "rev-parse", "HEAD")
             if head != before:
                 result["head"] = head
