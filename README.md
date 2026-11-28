@@ -35,13 +35,23 @@ checkout, or on `--timeout`. Exit code 0 means it landed, 1 that it did not,
 | `state/` | the server's state: every agent's conversation events |
 
 Useful options: `--max-depth 1` forbids sub-teams (a solo director, for
-comparison); `--agent-json FILE` replaces the agent (for example an ACP agent);
+comparison); `--split-hint` tells the lead to split the work among sub-teams by
+the parts of the repository it touches (left alone, the director almost never
+splits); `--agent-json FILE` replaces the agent (for example an ACP agent);
 `--llm-json '{"reasoning_effort": "high"}'` adds LLM fields;
 `--drop-worktrees` removes the agents' checkouts from the kept state.
 
 `director-eval queue` is the same for a queue of tasks that grows while the
 run goes on (SWE-Milestone): each session takes the tasks that wait, and the
 driver submits them by git tag once the work landed.
+
+Tasks that land together are still graded one by one, each against its own
+tests, and work for one task can break another's tests. So the agents are told
+to end every commit message with `Task: <task id>` (or `Task: shared`), and the
+driver submits each task as the session's starting point plus that task's own
+and the shared commits. A task whose commits are not labelled, or do not apply
+without the others, is submitted with the whole session; `queue_sessions.json`
+says which under `submitted_at`.
 
 ## Did the org use its teams?
 
@@ -95,31 +105,80 @@ Such an agent runs its own tools and may report no usage. The driver then
   true in that case. The figure keeps the budget ledger working; it is not a
   bill, and a subscription may charge nothing per token.
 
-## Fixed random samples
+## Do teams beat a single agent?
 
-Both benchmark forks carry a script that draws a sample from a seed, runs the
-director on it under a budget, and prints one table (result, cost, whether
-teams were used):
+The SWE-Milestone fork carries `scripts/run_director_eval.sh`, which draws
+milestones from a seed, runs one arm on them under a budget, and keeps the
+record. The arms run on the same milestones, model and cost cap:
+
+| `ARM` | What runs | What the comparison shows |
+|---|---|---|
+| `claude-code` | the benchmark's own single agent | the reference point |
+| `director-solo` | the director, sub-teams forbidden | against `claude-code`: what the review step costs or gains |
+| `director-teams` | the director, its lead told to split | against `director-solo`: what teams cost or gain |
+| `director` | the director as it is | whether it splits on its own |
 
 ```bash
-# ParallACT (branch director-runner)
-SEED=20261127 NUM_TASKS=30 BUDGET_USD=20 \
-  AGENT_JSON=running_instances/director_eval/agents/cursor-grok-4.7.json \
-  running_instances/director_eval/run_director_eval.sh
-
-# SWE-Milestone (branch director-agent)
-SEED=20261127 NUM_TASKS=30 BUDGET_USD=20 \
-  AGENT_JSON=trial_configs/director_agents/cursor-grok-4.7.json \
-  AGENT_HOME_FILES=.config/cursor/auth.json \
-  AGENT_DOMAINS=api2.cursor.sh,api2direct.cursor.sh,api3.cursor.sh,agentn.api5.cursor.sh,agent.api5.cursor.sh,repo42.cursor.sh \
-  scripts/run_director_eval.sh
+export UNIFIED_API_KEY=$ANTHROPIC_API_KEY
+for arm in claude-code director-solo director-teams; do
+  ARM=$arm REPOS=go-zero NUM_TASKS=10 FRESH=1 BUDGET_USD=30 COST_LIMIT=30 \
+    scripts/run_director_eval.sh
+done
+uv run python scripts/compare_arms.py --repo go-zero \
+  claude-code=claude-code_claude-sonnet-5-5_seed20261127_n10 \
+  director-solo=director-solo_claude-sonnet-5-5_seed20261127_n10 \
+  director-teams=director-teams_claude-sonnet-5-5_seed20261127_n10
 ```
 
-Every setting (seed, number of tasks, scenarios, budget, per-run limit, prices,
-timeouts) is a variable at the top of each script. Without `AGENT_JSON` they
-use `MODEL` and an API key. In SWE-Milestone the agent's program and its login
-file are mounted into the task container, and its hosts are added to the
-container's network whitelist.
+The headline of the table is the milestones resolved. It also gives the share
+of new tests passing, existing tests broken, submissions that do not build,
+minutes to the last submission, cost and cost per resolved milestone, sessions
+landed and not, sub-teams, review rounds and findings, and how often the driver
+had to step in. One run per arm does not show the spread between runs.
+
+Every setting (seed, number of milestones, budget, per-trial limit, prices,
+timeouts) is a variable at the top of the script. With `AGENT_JSON` the
+director uses a whole agent in place of `MODEL`; its program and login file
+are mounted into the task container and its hosts added to the container's
+network whitelist.
+
+## Keeping agents off the web
+
+A benchmark task is usually a real change of a public project, so its answer
+is one search away. Three settings, which add up:
+
+- `--no-web` puts a rule at the top of the task (work from the repository
+  alone), and for an agent CLI (`--agent-json` with an `acp_command`) puts
+  `acp_no_web.py` between the SDK and the CLI: the CLI's own web search and
+  fetch run on its provider's servers, and the relay refuses the permission
+  the CLI asks for first. `result.json` lists them under `web_tools_refused`.
+- `--net-allow HOSTS` runs the whole evaluation in a sandbox with no network
+  (bubblewrap) whose only way out is a proxy that connects to those hosts and
+  their subdomains. `result.json` lists what else was tried under
+  `network.refused`. For Cursor's CLI:
+  `api2.cursor.sh,api2direct.cursor.sh,api3.cursor.sh,api5.cursor.sh,repo42.cursor.sh`.
+  `--overlay FILE=PATH` shows FILE at PATH inside the sandbox.
+- `team_usage.json` lists under `web_lookups` every search, fetch and outside
+  host in a command that an agent got through with.
+
+## Where results are kept
+
+`--traces DIR` copies the record of a run to DIR when it ends: `result.json`,
+`team_usage.json`, the logs, what was refused, the org's final state and every
+agent's events (`state/conversations/<id>/events/*.json`). It leaves out the
+per-agent checkouts, which make up most of `--out`. `python -m
+director_eval_driver.traces OUT DEST` does the same for a run that is over.
+
+The SWE-Milestone script keeps everything under `data/DirectorEvalResults/`
+beside the repositories (`RESULTS_ROOT`):
+
+```
+data/
+  SWE-Milestone-data/             the benchmark's data (SWE_MILESTONE_DATA_ROOT)
+  DirectorEvalResults/
+    swe-milestone/<trial>/        sample, settings, budget.json, summary.json,
+                                  trials/<repo>/<trial>/{evaluation,log,director}/
+```
 
 ## Tests
 
@@ -127,58 +186,10 @@ container's network whitelist.
 python -m pytest        # real server, scripted model (tests/stub_llm.py): no tokens
 ```
 
-## ParallACT
-
-Fork: `../ParallACT_data_and_code_edit`, branch `director-runner`. Agents run
-on the host in plain git clones; Docker is used for grading only (one image of
-about 4 GB per instance, pulled when first graded).
-
-```bash
-cd ../ParallACT_data_and_code_edit && uv sync
-cd running_instances/common
-
-# The director. --model is a LiteLLM model name.
-export ANTHROPIC_API_KEY=...
-export DIRECTOR_BUDGET_FILE=$HOME/director-budget.json DIRECTOR_BUDGET_USD=150
-uv run python run.py --harness director --model anthropic/claude-sonnet-5-5 \
-  --corpus v2 --family both --num-to-run 2 --scenario oracle --timeout 3600
-
-# The same without sub-teams (written to director-solo__<model>).
-DIRECTOR_MAX_DEPTH=1 uv run python run.py --harness director ...
-
-# Baseline on the same model: Claude Code, one agent with both requests.
-CLAUDE_MAX_BUDGET_USD=5 uv run python -m engine.run --backend claude \
-  --model claude-sonnet-5-5 --input-folder ../../dataset/v2/generated \
-  --scenario oracle --num-to-run 2
-
-# Grade everything that was run.
-cd ../.. && uv run python -m eval.grade --corpus v2 --family both \
-  --strategies concat,git-merge --jobs 4
-```
-
-Which scenario means what for the director:
-
-- `oracle`: one org gets both principals' requests. This compares with the
-  benchmark's centralized baselines (`oracle`, `orchestrator`), not with its
-  decentralized ones.
-- `parallel_unaware`, `parallel_aware`: one org per principal, each on its own
-  clone; the grader merges their patches.
-- `parallel_message*`, `parallel_sync*`: not usable yet. The `./send-msg`
-  scripts are untracked files in the workspace root and do not exist in the
-  checkouts the director gives its agents.
-
-Each turn's `team_usage.json` and `result.json` are kept in the bundle under
-`turns/NN_<agent>/`; the server state is under `.local/director_state/`.
-Other settings: `DIRECTOR_SDK`, `DIRECTOR_EVAL_DRIVER`, `DIRECTOR_COST_LIMIT`,
-`DIRECTOR_API_KEY_ENV`, `DIRECTOR_BASE_URL` (see `runners.py`).
-
-Setup check without tokens: write a bundle from an instance's gold patches
-(`outputs/final.patch` = `reconciliation_patch`) and grade it; it must pass.
-
 ## SWE-Milestone
 
-Fork: `../SWE-Milestone-edit`, branch `director-agent`. Data:
-`../SWE-Milestone-data` (Hugging Face, at tag v1.0.2). Agents run inside the
+Fork: `../SWE-Milestone-edit`. Data:
+`../data/SWE-Milestone-data` (Hugging Face, at tag v1.0.2). Agents run inside the
 task container, so the adapter installs the director there from the mounted
 SDK checkout (a few minutes per trial).
 

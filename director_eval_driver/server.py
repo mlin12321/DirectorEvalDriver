@@ -88,6 +88,10 @@ class Server:
             OPENHANDS_AGENT_SERVER_CONFIG_PATH=str(config),
             OH_PERSISTENCE_DIR=str(self.state / ".openhands"),
             OH_DIRECTOR_SERVER_URL=self.url,
+            # LiteLLM otherwise fetches its price list from GitHub at import,
+            # and where that is refused (a locked network) its retry thread
+            # can crash the import. The copy it ships with is enough.
+            LITELLM_LOCAL_MODEL_COST_MAP="True",
         )
         command = [*server_command(self.sdk), "--host", "127.0.0.1", "--port", str(self.port)]
         self.process = subprocess.Popen(

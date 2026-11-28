@@ -132,12 +132,55 @@ def test_a_queue_is_worked_session_by_session_and_submitted_by_tag(tmp_path: Pat
 
     threading.Thread(target=unlock_a_third, daemon=True).start()
     code, result, usage, _ = drive(
-        tmp_path, "solo", "--queue", str(queue), "--queue-idle", "4", command="queue"
+        tmp_path, "solo", "--queue", str(queue), "--queue-idle", "4", "--split-hint",
+        command="queue"
     )
 
     assert (code, result["outcome"]) == (0, "done")
     assert tags() == {"agent-impl-M1", "agent-impl-M2", "agent-impl-M3"}
     assert [one["tasks"] for one in result["sessions"]] == [["M1", "M2"], ["M3"]]
+    # The hint to split went with the two tasks, not with the one that came alone.
+    asked = [json.loads(line) for line in (tmp_path / "stub.jsonl").read_text().splitlines()]
+    hinted = {name for name in ("M1", "M3") for one in asked
+              if "propose one sub-team per part" in json.dumps(one) and f"- {name}: requirements" in json.dumps(one)}
+    assert hinted == {"M1"}
+    assert result["split_hint"] is True
     # The second session ran in the same org, and its agents are counted too.
     assert usage["tool_calls"]["submit_review"] == 2
     assert "unseated" not in usage["tool_calls_by_role"]
+
+
+def test_each_task_is_submitted_as_the_start_plus_its_own_commits(tmp_path: Path) -> None:
+    from director_eval_driver.run import git, task_commits
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "t")
+
+    def commit(file: str, text: str, message: str) -> None:
+        (repo / file).write_text(text)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", message)
+
+    commit("base.txt", "base\n", "start")
+    base = git(repo, "rev-parse", "HEAD")
+    commit("one.txt", "1\n", "first\n\nTask: M1")
+    commit("two.txt", "2\n", "second\n\nTask: M2.1")
+    commit("all.txt", "all\n", "for every task\n\nTask: shared")
+    commit("one.txt", "1\n1b\n", "first, again\n\nTask: M1")
+    # Changes the second task's file: cannot be applied without that task.
+    commit("two.txt", "2\n3\n", "third, on top of the second\n\nTask: M3")
+
+    found = task_commits(repo, base, ["M1", "M2.1", "M3", "M4"])
+    assert set(found) == {"M1", "M2.1"}  # M3 does not apply alone, M4 has no commit
+
+    def files(commit: str) -> set[str]:
+        return set(git(repo, "ls-tree", "--name-only", commit).split())
+
+    assert files(found["M1"]["commit"]) == {"base.txt", "one.txt", "all.txt"}
+    assert git(repo, "show", f"{found['M1']['commit']}:one.txt") == "1\n1b"
+    assert files(found["M2.1"]["commit"]) == {"base.txt", "two.txt", "all.txt"}
+    assert found["M1"]["own_commits"] == 2 and found["M1"]["shared_commits"] == 1
+    assert git(repo, "status", "--porcelain") == "" and git(repo, "worktree", "list").count("\n") == 0

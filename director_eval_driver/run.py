@@ -99,7 +99,12 @@ def git(repo: Path, *args: str) -> str:
 def agent_request(args: argparse.Namespace) -> dict:
     """The ``agent`` of the conversation the org's first IC starts from."""
     if args.agent_json:
-        return json.loads(Path(args.agent_json).read_text())
+        agent = json.loads(Path(args.agent_json).read_text())
+        if args.no_web and agent.get("acp_command"):
+            # Its web tools run on its provider's side: refuse them at the door.
+            relay = Path(__file__).with_name("acp_no_web.py")
+            agent["acp_command"] = [sys.executable, str(relay), *agent["acp_command"]]
+        return agent
     llm: dict = {"model": args.model}
     if args.base_url:
         llm["base_url"] = args.base_url
@@ -118,6 +123,78 @@ own repository, its issues, pull requests or later versions, nor any copy of
 them. Installing the dependencies the repository already names is allowed.
 
 """
+
+SPLIT_HINT = """How to organise this work: do not do all of it yourself. First read the
+tasks and find which parts of the repository (packages, top-level folders) each
+one touches. Group the work into two to four parts that do not share files, write
+the contracts between them, and propose one sub-team per part, each owning its
+folders. Give every sub-team its share as a task that names the requirement files
+it needs, and let them work at the same time. Keep for yourself only what cuts
+across the parts, and review and merge what the sub-teams hand in. Split even
+when the work looks small enough for one agent: this run is there to measure
+the work of teams. Only if the tasks truly all change the same files, say so in
+your report and do the work yourself.
+
+"""
+
+
+# Several tasks land together, but each is graded alone, against its own tests:
+# work for a later task can break an earlier task's tests, and teams merge each
+# other's work as they go. So each task is submitted as the session's starting
+# point plus the commits made for that task, which the agents label.
+TASK_LABEL = "Task"
+
+ONE_TASK_PER_COMMIT = (
+    "- Each task is graded on its own: the system submits it as the repository "
+    "as it was when you started plus the commits made for that task, in their "
+    "order. So never put two tasks' work into one commit, and end every commit "
+    f"message with the line `{TASK_LABEL}: <task id>` naming the one task it "
+    f"belongs to. Use `{TASK_LABEL}: shared` only for what every task needs. A "
+    "task's commits must build and pass its tests without the other tasks' "
+    "commits. Repeat this rule in every task you give a sub-team.\n"
+)
+
+
+def task_commits(repo: Path, base: str, names: list[str]) -> dict[str, dict]:
+    """A commit per task holding `base` plus that task's own commits.
+
+    A commit belongs to the tasks its `Task:` line names; one that names none
+    of them, or says `shared`, goes into every task. A task with no commit of
+    its own, or whose commits do not apply without the others, is left out.
+    """
+    commits: list[tuple[str, set[str]]] = []
+    log = git(repo, "log", "--reverse", "--topo-order", "--no-merges",
+              "--format=%H%x00%B%x01", f"{base}..HEAD")
+    for entry in log.split("\x01"):
+        commit, _, message = entry.strip().partition("\x00")
+        if not commit:
+            continue
+        said: set[str] = set()
+        for line in message.splitlines():
+            label, _, value = line.strip().partition(":")
+            if label == TASK_LABEL:
+                said |= {one.strip() for one in value.split(",")} & set(names)
+        commits.append((commit, said))
+    found: dict[str, dict] = {}
+    where = repo / ".git" / "director-eval-submit"
+    for name in names:
+        own = [commit for commit, said in commits if name in said]
+        if not own:
+            continue
+        picked = [commit for commit, said in commits if name in said or not said]
+        git(repo, "worktree", "remove", "--force", str(where))
+        git(repo, "worktree", "add", "--detach", str(where), base)
+        applied = subprocess.run(
+            ["git", "-C", str(where), "-c", "user.name=director-eval",
+             "-c", "user.email=director-eval@localhost", "cherry-pick",
+             "--allow-empty", "--keep-redundant-commits", *picked],
+            capture_output=True, text=True,
+        )
+        if applied.returncode == 0:
+            found[name] = {"commit": git(where, "rev-parse", "HEAD"), "own_commits": len(own),
+                           "shared_commits": len(picked) - len(own)}
+        git(repo, "worktree", "remove", "--force", str(where))
+    return found
 
 
 class Run:
@@ -143,6 +220,7 @@ class Run:
         self.answered: list[dict] = []
         self.answers_of: dict[str, int] = {}
         self.nudges = 0
+        os.environ["DIRECTOR_EVAL_WEB_REFUSED"] = str(self.out / "web_refused.log")
         self.stopped_by = ""
 
     def log(self, text: str) -> None:
@@ -372,6 +450,7 @@ class Run:
             "sdk_commit": sdk_commit(self.sdk),
             "model": self.args.model,
             "max_depth": self.args.max_depth,
+            "split_hint": bool(self.args.split_hint),
             "resumed": bool(self.args.resume),
             "wall_seconds": round(time.time() - started, 1),
             **more,
@@ -390,6 +469,9 @@ class Run:
             ),
             "escalations_answered_for_the_human": self.answered,
             "times_the_ic_was_told_to_go_on": self.nudges,
+            "network": self.network(),
+            "web_tools_refused": self.web_refused(),
+            "traces": str(Path(self.args.traces).resolve()) if self.args.traces else None,
         }
         (self.out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         (self.out / "team_usage.json").write_text(json.dumps(usage, indent=2) + "\n")
@@ -397,6 +479,11 @@ class Run:
             f"{outcome}: head {head_at_start[:12]} -> {head[:12]}, "
             f"used_teams={usage.get('used_teams')}, ${self.cost:.2f}, {result['wall_seconds']}s"
         )
+        if self.args.traces:
+            from director_eval_driver.traces import save
+
+            self.log_file.flush()
+            save(self.out, Path(self.args.traces))
         return {"landed": 0, "done": 0, "budget": 3, "cost_limit": 3}.get(outcome, 1)
 
     def run(self) -> int:
@@ -444,16 +531,37 @@ class Run:
             f"- Never create a git tag. The system submits each task (tag "
             f"`{self.args.tag_prefix}<task id>`) itself once your work was reviewed, "
             "accepted and merged; a submission cannot be changed afterwards.\n"
-            "- Commit your work as usual. Only what is committed is merged.\n\n"
+            "- Commit your work as usual. Only what is committed is merged.\n"
+            f"{ONE_TASK_PER_COMMIT if len(tasks) > 1 else ''}\n"
             "--- Instructions of the benchmark ---\n\n"
             f"{rules}"
         )
 
-    def rules(self) -> str:
-        return NO_WEB if self.args.no_web else ""
+    def network(self) -> dict | None:
+        """The hosts the run could reach, and what else was tried."""
+        if self.args.net_allow is None:
+            return None
+        log = self.out / "net_refused.log"
+        refused = sorted(set(log.read_text().splitlines())) if log.exists() else []
+        return {"allowed": [h.strip() for h in self.args.net_allow.split(",")], "refused": refused}
+
+    def web_refused(self) -> list[str]:
+        """The web searches and fetches an agent CLI asked for and was refused."""
+        log = self.out / "web_refused.log"
+        if not log.exists():
+            return []
+        return [
+            f"{call.get('title')}: {json.dumps(call.get('input'))[:200]}"
+            for call in map(json.loads, log.read_text().splitlines())
+        ]
+
+    def rules(self, split: bool = True) -> str:
+        return (NO_WEB if self.args.no_web else "") + (
+            SPLIT_HINT if self.args.split_hint and split else ""
+        )
 
     def run_queue(self) -> int:
-        rules = self.rules() + Path(self.args.prompt_file).read_text()
+        prompt = Path(self.args.prompt_file).read_text()
         started = time.time()
         begun = self.start()
         if begun is None:
@@ -481,14 +589,26 @@ class Run:
             self.log(f"tasks waiting: {', '.join(names)}")
             head = git(self.repo, "rev-parse", "HEAD")
             self.args.timeout = max(deadline - time.time(), 1)
+            # One task alone is not worth a split.
+            rules = self.rules(split=len(tasks) > 1) + prompt
             outcome, session, error = self.one_session(api, server, self.queue_task(tasks, rules), head)
             entry = {"session_id": session.get("id"), "tasks": names, "outcome": outcome,
-                     "review": session.get("review"), "submitted": []}
+                     "review": session.get("review"), "submitted": [], "submitted_at": {}}
             if outcome == "landed":
+                # A task whose own commits cannot be told apart is submitted
+                # with the whole session.
+                apart = task_commits(self.repo, head, names) if len(names) > 1 else {}
+                at_head = git(self.repo, "rev-parse", "HEAD")
                 for name in names:
-                    git(self.repo, "tag", self.args.tag_prefix + name)
+                    one = apart.get(name) or {"commit": at_head, "own_commits": None}
+                    git(self.repo, "tag", self.args.tag_prefix + name, one["commit"])
                     entry["submitted"].append(name)
-                self.log(f"submitted: {', '.join(names)} at {git(self.repo, 'rev-parse', 'HEAD')[:12]}")
+                    entry["submitted_at"][name] = one
+                self.log("submitted: " + ", ".join(
+                    f"{name} at {entry['submitted_at'][name]['commit'][:12]}"
+                    + (f" ({apart[name]['own_commits']} own commits)" if name in apart
+                       else "" if len(names) == 1 else " (session head)")
+                    for name in names))
             sessions.append(entry)
             record.write_text(json.dumps(sessions, indent=2) + "\n")
             if outcome != "landed":
@@ -525,6 +645,16 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--model, $DIRECTOR_MODEL or --agent-json is required")
     if bool(args.budget_file) != (args.budget_usd is not None):
         parser.error("--budget-file and --budget-usd go together")
+    if args.net_allow is not None:
+        from director_eval_driver import netbox
+
+        if netbox.INSIDE not in os.environ:
+            if argv is not None:
+                sys.argv = [sys.argv[0], *argv]
+            return netbox.run_boxed(
+                [h.strip() for h in args.net_allow.split(",")], args.overlay or [], Path(args.out).resolve()
+            )
+        netbox.use_proxy_inside()
     runner = Run(args)
     return runner.run_queue() if args.command == "queue" else runner.run()
 
@@ -547,10 +677,21 @@ def _shared(run: argparse.ArgumentParser) -> None:
     run.add_argument("--budget-file", help="ledger shared by runs; with --budget-usd, no run goes on once their total reaches it")
     run.add_argument("--budget-usd", type=float, help="the cap of the ledger in dollars")
     run.add_argument("--price-in", type=float, help="dollars per million input tokens, for a model with no known price")
+    run.add_argument("--net-allow", metavar="HOSTS",
+                     help="run with no network except these hosts and their subdomains (comma separated; "
+                          "needs bubblewrap). What was refused is listed in result.json.")
+    run.add_argument("--overlay", action="append", metavar="FILE=PATH",
+                     help="with --net-allow: FILE is seen at PATH during the run (e.g. an agent's settings)")
+    run.add_argument("--traces", metavar="DIR",
+                     help="when the run ends, copy its record there (results, logs, every agent's events; "
+                          "not the checkouts): see director_eval_driver/traces.py")
     run.add_argument("--idle-nudge", type=float, default=180,
                      help="seconds a session may sit idle, unsubmitted, before its IC is told to go on")
+    run.add_argument("--split-hint", action="store_true",
+                     help="tell the lead to split the work among sub-teams by the parts of the repository it touches")
     run.add_argument("--no-web", action="store_true",
-                     help="tell the agents to work from the repository alone; lookups are reported either way")
+                     help="tell the agents to work from the repository alone, and refuse the web search and "
+                          "fetch of an agent CLI (--agent-json); lookups are reported either way")
     run.add_argument("--price-out", type=float, help="dollars per million output tokens")
     run.add_argument("--price-cache-read", type=float,
                      help="dollars per million cached input tokens (default: a tenth of --price-in, writes at 1.25)")
