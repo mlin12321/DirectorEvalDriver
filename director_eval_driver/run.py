@@ -67,6 +67,14 @@ NUDGE = (
     "wait for them. Go on with the task now, and call `submit_review` when it "
     "is done."
 )
+# Said to an IC that stopped after its work was sent back.
+SENT_BACK = (
+    "[no human is watching this run] Your work was sent back and your turn "
+    "ended without a new submission, so nothing will wake you. Nobody can "
+    "accept it in your place. Take up what the review named: do it, or give "
+    "it to sub-teams where it is more than you can do, then call "
+    "`submit_review`."
+)
 
 
 class Api:
@@ -152,29 +160,45 @@ them. Installing the dependencies the repository already names is allowed.
 # is: it goes with the agent itself, since a sub-team is told nothing of what
 # the team above was asked. Left alone no team ever split; told only at the
 # top, the lead split once and one sub-team was left with most of the work.
+# Told that unsplit work is incomplete, a lead handed in a stub within a
+# minute, called it too small to split and held to that through six reviews:
+# so the advice asks for a survey first and leaves the choice to the team.
 SPLIT_ADVICE = """<WORKING_IN_TEAMS>
 This run measures how teams of agents do. What follows holds for every team,
 the first one and each sub-team alike.
 
-When to split
-- Judge your own work before you start it. If it has parts that can be built
-  apart behind an interface, and it is more than one agent does well in one
-  go, split it into sub-teams; otherwise do it yourself.
+Survey before you build
+- Find out how large the work is before you write code: go through
+  everything that is asked (every option, every kind of input, every error
+  case of a reference; every requirement of a task list) and write the areas
+  of behaviour you find into the spec, each with a rough size.
+- The work is done when all of that behaviour is there. A small version that
+  runs is a start, not something to hand in.
+- Size the work from the survey, never from the code you would write first.
+
+Whether to split
+- Splitting is a means, not a rule: nobody sends work back only because it
+  was not split. What counts is how much of what was asked is there and right.
+- One agent has one context and works on one thing at a time. Sub-teams work
+  at the same time, each with a fresh context on its own part. Where the
+  survey shows several areas that are each a real job, that is what sub-teams
+  are for: you keep the contracts, the skeleton and the joining.
+- Work that is one concern, or small, you do yourself. Say so in the spec.
+- You may split later too: when the list of what is still missing is long,
+  or you find the work larger than you took it for, give the missing areas to
+  sub-teams on top of what exists, instead of handing in less.
 - A sub-team judges its part the same way: a part that is large has an
   architecture of its own.
-- A layout you choose yourself is never the reason not to split: choose one
-  that can be split.
-- Say in your report which you chose and why. Whoever reviews your work judges
-  that choice with it.
 
 How to split
 - By architecture: each sub-team owns a folder and one concern. As many
-  sub-teams as the architecture has parts.
+  sub-teams as the architecture has parts. Lay the code out so that it has
+  such parts.
 - Where the work is a list of tasks, find the parts from the folders each task
   touches, and give every sub-team its tasks with the files that hold their
   requirements.
 - Compare the parts' sizes. Where one part is most of the work, say so in its
-  instruction, so that its team splits it again.
+  instruction, so that its team can split it again.
 
 Decide in the documents, before you propose
 - Contracts: each interface with its exact signatures and worked examples
@@ -198,12 +222,16 @@ Bring the parts together as they arrive
 - After each piece of work you accept, build and run the whole and check the
   joins against the examples in the contracts. Send a team back, or give it a
   further task, then; do not wait for the last team.
+
+When you review
+- Judge the work against what was asked. Send it back for behaviour that is
+  missing or wrong, and name the areas; where they are many, say which could
+  go to sub-teams. Do not send it back for the lack of a split alone.
 </WORKING_IN_TEAMS>"""
 
 # The task itself only points at it.
 SPLIT_HINT = (
-    "How to organise this work: follow <WORKING_IN_TEAMS> in your instructions. "
-    "Work handed in by one agent that could have been split is not complete.\n\n"
+    "How to organise this work: follow <WORKING_IN_TEAMS> in your instructions.\n\n"
 )
 
 
@@ -437,7 +465,8 @@ class Run:
             if not self.answer_waiting(api, session):
                 outcome = self.stopped_by or "blocked"
                 break
-            if session.get("status") != "idle" or session.get("review"):
+            sent_back = session.get("review") == "changes_requested"
+            if session.get("status") != "idle" or (session.get("review") and not sent_back):
                 idle_since = None
             elif idle_since is None:
                 idle_since = time.time()
@@ -451,7 +480,11 @@ class Run:
                 status, _ = api.call(
                     "POST",
                     f"/api/conversations/{session['conversation_id']}/events",
-                    {"role": "user", "content": [{"type": "text", "text": NUDGE}], "run": True},
+                    {
+                        "role": "user",
+                        "content": [{"type": "text", "text": SENT_BACK if sent_back else NUDGE}],
+                        "run": True,
+                    },
                 )
                 self.log(f"the session sat idle without a submission: told the IC to go on ({status})")
             outcome = self.over_budget(conversations)
