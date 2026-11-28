@@ -150,7 +150,7 @@ def test_a_queue_is_worked_session_by_session_and_submitted_by_tag(tmp_path: Pat
     assert "unseated" not in usage["tool_calls_by_role"]
 
 
-def test_each_task_is_submitted_at_the_commit_that_ends_it(tmp_path: Path) -> None:
+def test_each_task_is_submitted_as_the_start_plus_its_own_commits(tmp_path: Path) -> None:
     from director_eval_driver.run import git, task_commits
 
     repo = tmp_path / "repo"
@@ -159,13 +159,28 @@ def test_each_task_is_submitted_at_the_commit_that_ends_it(tmp_path: Path) -> No
     git(repo, "config", "user.email", "t@example.com")
     git(repo, "config", "user.name", "t")
 
-    def commit(message: str) -> str:
-        git(repo, "commit", "-q", "--allow-empty", "-m", message)
-        return git(repo, "rev-parse", "HEAD")
+    def commit(file: str, text: str, message: str) -> None:
+        (repo / file).write_text(text)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", message)
 
-    base = commit("start")
-    commit("M1: first try\n\nTask-Done: M1")
-    second = commit("M1: fix\n\nTask-Done: M1")
-    third = commit("work\n\nTask-Done: M2.1\n")
-    commit("M3 without the line; Task-Done: M3 inside a sentence")
-    assert task_commits(repo, base, ["M1", "M2.1", "M3"]) == {"M1": second, "M2.1": third}
+    commit("base.txt", "base\n", "start")
+    base = git(repo, "rev-parse", "HEAD")
+    commit("one.txt", "1\n", "first\n\nTask: M1")
+    commit("two.txt", "2\n", "second\n\nTask: M2.1")
+    commit("all.txt", "all\n", "for every task\n\nTask: shared")
+    commit("one.txt", "1\n1b\n", "first, again\n\nTask: M1")
+    # Changes the second task's file: cannot be applied without that task.
+    commit("two.txt", "2\n3\n", "third, on top of the second\n\nTask: M3")
+
+    found = task_commits(repo, base, ["M1", "M2.1", "M3", "M4"])
+    assert set(found) == {"M1", "M2.1"}  # M3 does not apply alone, M4 has no commit
+
+    def files(commit: str) -> set[str]:
+        return set(git(repo, "ls-tree", "--name-only", commit).split())
+
+    assert files(found["M1"]["commit"]) == {"base.txt", "one.txt", "all.txt"}
+    assert git(repo, "show", f"{found['M1']['commit']}:one.txt") == "1\n1b"
+    assert files(found["M2.1"]["commit"]) == {"base.txt", "two.txt", "all.txt"}
+    assert found["M1"]["own_commits"] == 2 and found["M1"]["shared_commits"] == 1
+    assert git(repo, "status", "--porcelain") == "" and git(repo, "worktree", "list").count("\n") == 0

@@ -45,6 +45,14 @@ splits); `--agent-json FILE` replaces the agent (for example an ACP agent);
 run goes on (SWE-Milestone): each session takes the tasks that wait, and the
 driver submits them by git tag once the work landed.
 
+Tasks that land together are still graded one by one, each against its own
+tests, and work for one task can break another's tests. So the agents are told
+to end every commit message with `Task: <task id>` (or `Task: shared`), and the
+driver submits each task as the session's starting point plus that task's own
+and the shared commits. A task whose commits are not labelled, or do not apply
+without the others, is submitted with the whole session; `queue_sessions.json`
+says which under `submitted_at`.
+
 ## Did the org use its teams?
 
 `team_usage.json` is built from what the run leaves behind: each agent's tool

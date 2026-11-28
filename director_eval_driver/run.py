@@ -139,32 +139,61 @@ your report and do the work yourself.
 
 
 # Several tasks land together, but each is graded alone, against its own tests:
-# work for a later task can break an earlier task's tests. So each task is
-# submitted at the commit that ends its own work.
-TASK_DONE = "Task-Done"
+# work for a later task can break an earlier task's tests, and teams merge each
+# other's work as they go. So each task is submitted as the session's starting
+# point plus the commits made for that task, which the agents label.
+TASK_LABEL = "Task"
 
-ONE_COMMIT_PER_TASK = (
-    "- Each task is graded on its own, at the commit that ends its work, so keep "
-    "the tasks apart in the history. Do them one at a time, in the order listed "
-    "(sub-teams may each take different tasks at the same time). Never put two "
-    "tasks' work into one commit. End each task with a commit whose message has "
-    f"the line `{TASK_DONE}: <task id>` on its own; at that commit the repository "
-    "must build and the task must be complete. If you change a task's work "
-    "later, put the line on the new last commit of that task as well. Repeat "
-    "this rule in every task you give a sub-team.\n"
+ONE_TASK_PER_COMMIT = (
+    "- Each task is graded on its own: the system submits it as the repository "
+    "as it was when you started plus the commits made for that task, in their "
+    "order. So never put two tasks' work into one commit, and end every commit "
+    f"message with the line `{TASK_LABEL}: <task id>` naming the one task it "
+    f"belongs to. Use `{TASK_LABEL}: shared` only for what every task needs. A "
+    "task's commits must build and pass its tests without the other tasks' "
+    "commits. Repeat this rule in every task you give a sub-team.\n"
 )
 
 
-def task_commits(repo: Path, base: str, names: list[str]) -> dict[str, str]:
-    """The newest commit since `base` that says it ends each task, where one does."""
-    found: dict[str, str] = {}
-    log = git(repo, "log", "--format=%H%x00%B%x01", f"{base}..HEAD")
+def task_commits(repo: Path, base: str, names: list[str]) -> dict[str, dict]:
+    """A commit per task holding `base` plus that task's own commits.
+
+    A commit belongs to the tasks its `Task:` line names; one that names none
+    of them, or says `shared`, goes into every task. A task with no commit of
+    its own, or whose commits do not apply without the others, is left out.
+    """
+    commits: list[tuple[str, set[str]]] = []
+    log = git(repo, "log", "--reverse", "--topo-order", "--no-merges",
+              "--format=%H%x00%B%x01", f"{base}..HEAD")
     for entry in log.split("\x01"):
         commit, _, message = entry.strip().partition("\x00")
+        if not commit:
+            continue
+        said: set[str] = set()
         for line in message.splitlines():
-            label, _, name = line.strip().partition(":")
-            if label == TASK_DONE and name.strip() in names:
-                found.setdefault(name.strip(), commit)
+            label, _, value = line.strip().partition(":")
+            if label == TASK_LABEL:
+                said |= {one.strip() for one in value.split(",")} & set(names)
+        commits.append((commit, said))
+    found: dict[str, dict] = {}
+    where = repo / ".git" / "director-eval-submit"
+    for name in names:
+        own = [commit for commit, said in commits if name in said]
+        if not own:
+            continue
+        picked = [commit for commit, said in commits if name in said or not said]
+        git(repo, "worktree", "remove", "--force", str(where))
+        git(repo, "worktree", "add", "--detach", str(where), base)
+        applied = subprocess.run(
+            ["git", "-C", str(where), "-c", "user.name=director-eval",
+             "-c", "user.email=director-eval@localhost", "cherry-pick",
+             "--allow-empty", "--keep-redundant-commits", *picked],
+            capture_output=True, text=True,
+        )
+        if applied.returncode == 0:
+            found[name] = {"commit": git(where, "rev-parse", "HEAD"), "own_commits": len(own),
+                           "shared_commits": len(picked) - len(own)}
+        git(repo, "worktree", "remove", "--force", str(where))
     return found
 
 
@@ -503,7 +532,7 @@ class Run:
             f"`{self.args.tag_prefix}<task id>`) itself once your work was reviewed, "
             "accepted and merged; a submission cannot be changed afterwards.\n"
             "- Commit your work as usual. Only what is committed is merged.\n"
-            f"{ONE_COMMIT_PER_TASK if len(tasks) > 1 else ''}\n"
+            f"{ONE_TASK_PER_COMMIT if len(tasks) > 1 else ''}\n"
             "--- Instructions of the benchmark ---\n\n"
             f"{rules}"
         )
@@ -566,17 +595,19 @@ class Run:
             entry = {"session_id": session.get("id"), "tasks": names, "outcome": outcome,
                      "review": session.get("review"), "submitted": [], "submitted_at": {}}
             if outcome == "landed":
-                # A task with no commit of its own is submitted with the whole session.
-                marked = task_commits(self.repo, head, names) if len(names) > 1 else {}
+                # A task whose own commits cannot be told apart is submitted
+                # with the whole session.
+                apart = task_commits(self.repo, head, names) if len(names) > 1 else {}
                 at_head = git(self.repo, "rev-parse", "HEAD")
                 for name in names:
-                    commit = marked.get(name, at_head)
-                    git(self.repo, "tag", self.args.tag_prefix + name, commit)
+                    one = apart.get(name) or {"commit": at_head, "own_commits": None}
+                    git(self.repo, "tag", self.args.tag_prefix + name, one["commit"])
                     entry["submitted"].append(name)
-                    entry["submitted_at"][name] = {"commit": commit, "own_commit": name in marked}
+                    entry["submitted_at"][name] = one
                 self.log("submitted: " + ", ".join(
                     f"{name} at {entry['submitted_at'][name]['commit'][:12]}"
-                    + ("" if name in marked or len(names) == 1 else " (session head)")
+                    + (f" ({apart[name]['own_commits']} own commits)" if name in apart
+                       else "" if len(names) == 1 else " (session head)")
                     for name in names))
             sessions.append(entry)
             record.write_text(json.dumps(sessions, indent=2) + "\n")
