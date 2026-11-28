@@ -130,8 +130,10 @@ one touches. Group the work into two to four parts that do not share files, writ
 the contracts between them, and propose one sub-team per part, each owning its
 folders. Give every sub-team its share as a task that names the requirement files
 it needs, and let them work at the same time. Keep for yourself only what cuts
-across the parts, and review and merge what the sub-teams hand in. If the tasks
-truly all change the same files, say so in your report and do the work yourself.
+across the parts, and review and merge what the sub-teams hand in. Split even
+when the work looks small enough for one agent: this run is there to measure
+the work of teams. Only if the tasks truly all change the same files, say so in
+your report and do the work yourself.
 
 """
 
