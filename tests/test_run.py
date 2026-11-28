@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -142,7 +143,7 @@ def test_a_queue_is_worked_session_by_session_and_submitted_by_tag(tmp_path: Pat
     # The hint to split went with the two tasks, not with the one that came alone.
     asked = [json.loads(line) for line in (tmp_path / "stub.jsonl").read_text().splitlines()]
     hinted = {name for name in ("M1", "M3") for one in asked
-              if "propose one sub-team per part" in json.dumps(one) and f"- {name}: requirements" in json.dumps(one)}
+              if "follow <WORKING_IN_TEAMS>" in json.dumps(one) and f"- {name}: requirements" in json.dumps(one)}
     assert hinted == {"M1"}
     assert result["split_hint"] is True
     # The second session ran in the same org, and its agents are counted too.
@@ -192,7 +193,7 @@ def test_agents_think_as_much_as_claude_code_does_unless_told_otherwise() -> Non
     from director_eval_driver.run import agent_request
 
     args = Namespace(agent_json=None, model="anthropic/m", base_url=None,
-                     api_key_env=None, llm_json=None, no_web=False, command_wait=300, context_tokens=0)
+                     api_key_env=None, llm_json=None, no_web=False, command_wait=300, context_tokens=0, split_hint=False)
     assert agent_request(args)["llm"]["reasoning_effort"] == "medium"
     assert agent_request(args)["tools"][0] == {"name": "terminal", "params": {"max_observation_wait_seconds": 300}}
     assert "condenser" not in agent_request(args)
@@ -200,3 +201,98 @@ def test_agents_think_as_much_as_claude_code_does_unless_told_otherwise() -> Non
     assert agent_request(args)["condenser"]["max_tokens"] == 150000
     args.llm_json = '{"reasoning_effort": "high"}'
     assert agent_request(args)["llm"]["reasoning_effort"] == "high"
+
+
+def test_every_agent_is_told_how_to_split_when_the_run_asks_for_teams(tmp_path: Path) -> None:
+    code, result, usage, _ = drive(tmp_path, "split", "--split-hint")
+
+    assert (code, result["outcome"], usage["used_teams"]) == (0, "landed", True)
+    asked = [json.loads(line)["request"]["messages"] for line in (tmp_path / "stub.jsonl").read_text().splitlines()]
+    told = {}  # who the first message says the agent is -> whether its instructions hold the advice
+    for messages in asked:
+        system = json.dumps([m for m in messages if m["role"] == "system"])
+        first = _first_text(messages)
+        if first.startswith("[director] You are the "):  # an agent of a team, not a title being made
+            told.setdefault(first.split("\n")[0], "<WORKING_IN_TEAMS>" in system)
+    assert {who.split(" (id")[0] for who in told} >= {
+        "[director] You are the IC of the team 'Bench'", "[director] You are the Manager of the team 'Bench'",
+        "[director] You are the IC of the team 'Alpha'", "[director] You are the IC of the team 'Beta'"}
+    assert all(told.values())
+    # The task points at the advice and does not repeat it.
+    task = next(_first_text(m) for m in asked if "follow <WORKING_IN_TEAMS>" in _first_text(m))
+    assert "When to split" not in task
+
+
+def _first_text(messages: list[dict]) -> str:
+    content = next(m for m in messages if m["role"] == "user")["content"]
+    return content if isinstance(content, str) else "".join(part.get("text", "") for part in content)
+
+
+def test_agents_are_not_told_to_split_unless_the_run_asks(tmp_path: Path) -> None:
+    drive(tmp_path, "solo")
+
+    assert "WORKING_IN_TEAMS" not in (tmp_path / "stub.jsonl").read_text()
+
+
+def scratch_session(tmp_path: Path) -> tuple[SimpleNamespace, dict, Path]:
+    """A repository as a cut-off run leaves it: the session IC's checkout,
+    which a sub-team shares, and the checkouts of two sub-teams of their own."""
+    import uuid
+
+    from director_eval_driver.run import git
+
+    repo = new_repo(tmp_path)
+    as_agent = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    agents, checkouts = [], {}
+    for role, team in (("session-ic", "Bench"), ("sub-team-ic", "fits"), ("sub-team-ic", "clashes")):
+        one = uuid.uuid4()
+        where = tmp_path / "state" / "worktrees" / str(one) / "workspace"
+        where.parent.mkdir(parents=True)
+        git(repo, "worktree", "add", "-q", "-b", f"openhands/{one}", str(where))
+        agents.append({"role": role, "team": team, "conversation_id": one.hex})
+        checkouts[team] = where
+    session, fits, clashes = checkouts["Bench"], checkouts["fits"], checkouts["clashes"]
+    (session / "shared.txt").write_text("the lead\n")
+    git(session, "add", "-A")
+    git(session, *as_agent, "commit", "-qm", "the lead's own")
+    (session / "sub").mkdir()
+    (session / "sub" / "late.txt").write_text("written by a sub-team that shares the checkout, never committed\n")
+    (fits / "fits.txt").write_text("uncommitted, in a checkout of its own\n")
+    (clashes / "shared.txt").write_text("another team's\n")
+    git(clashes, "add", "-A")
+    git(clashes, *as_agent, "commit", "-qm", "clashes with the lead")
+    lines: list[str] = []
+    run = SimpleNamespace(repo=repo, state=tmp_path / "state", log=lines.append)
+    return run, {"agents": agents}, repo
+
+
+def test_work_cut_off_is_put_into_the_checkout_committed_or_not(tmp_path: Path) -> None:
+    from director_eval_driver.run import Run
+
+    run, usage, repo = scratch_session(tmp_path)
+
+    salvaged = Run.salvage(run, usage)
+
+    assert files(repo) >= {"shared.txt", "sub/late.txt", "fits.txt"}
+    assert (repo / "shared.txt").read_text() == "the lead\n"
+    assert set(salvaged["committed_files"]) == {"sub/late.txt", "fits.txt"}
+    assert (salvaged["merged"], salvaged["left_behind"]) == (["fits"], ["clashes"])
+    # The merge that did not go through is said, and nothing was raised for it.
+    assert len(salvaged["errors"]) == 1 and salvaged["errors"][0].startswith("merge the work of clashes:")
+    assert salvaged["head"] == subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+def test_a_salvage_that_cannot_work_says_why_and_does_not_raise(tmp_path: Path) -> None:
+    import shutil
+
+    from director_eval_driver.run import Run
+
+    run, usage, repo = scratch_session(tmp_path)
+    shutil.rmtree(tmp_path / "state")  # the checkouts are gone
+
+    salvaged = Run.salvage(run, usage)
+
+    # What was committed is still taken; that the rest could not be is said.
+    assert files(repo) == {"shared.txt"}
+    assert any(error.startswith("stage the session's checkout:") for error in salvaged["errors"])

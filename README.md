@@ -35,9 +35,14 @@ checkout, or on `--timeout`. Exit code 0 means it landed, 1 that it did not,
 | `state/` | the server's state: every agent's conversation events |
 
 Useful options: `--max-depth 1` forbids sub-teams (a solo director, for
-comparison); `--split-hint` tells the lead to split the work among sub-teams by
-the parts of the repository it touches (left alone, the director almost never
-splits); `--agent-json FILE` replaces the agent (for example an ACP agent);
+comparison); `--split-hint` gives every agent, at any level, standing advice on working
+in teams: when to split, by architecture, with contracts that carry worked
+examples, a running skeleton first, and integration as work arrives (left
+alone, the director almost never splits); `--salvage` puts the work of a run
+that was cut off into the checkout, committed or not, and records what it
+took and any step that failed under `salvaged` in `result.json`;
+`--command-wait` and `--context-tokens` limit how long an agent waits on one
+command and how much history it keeps; `--agent-json FILE` replaces the agent (for example an ACP agent);
 `--llm-json '{"reasoning_effort": "high"}'` adds LLM fields (the agents run at
 `medium` by default, Claude Code's own default, not the SDK's `high`);
 `--drop-worktrees` removes the agents' checkouts from the kept state.
@@ -116,7 +121,7 @@ record. The arms run on the same milestones, model and cost cap:
 |---|---|---|
 | `claude-code` | the benchmark's own single agent | the reference point |
 | `director-solo` | the director, sub-teams forbidden | against `claude-code`: what the review step costs or gains |
-| `director-teams` | the director, its lead told to split | against `director-solo`: what teams cost or gain |
+| `director-teams` | the director, every agent told how to work in teams | against `director-solo`: what teams cost or gain |
 | `director` | the director as it is | whether it splits on its own |
 
 ```bash

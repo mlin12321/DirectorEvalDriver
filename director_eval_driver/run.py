@@ -127,6 +127,8 @@ def agent_request(args: argparse.Namespace) -> dict:
         # so one that prints without end holds its agent for the whole run.
         tools[0]["params"] = {"max_observation_wait_seconds": args.command_wait}
     agent: dict = {"llm": llm, "tools": tools}
+    if args.split_hint:
+        agent["agent_context"] = {"system_message_suffix": SPLIT_ADVICE}
     if args.context_tokens:
         # Left alone an agent's history only grows, and every call pays for
         # all of it: one long task read 32 million tokens in 120 calls.
@@ -146,18 +148,63 @@ them. Installing the dependencies the repository already names is allowed.
 
 """
 
-SPLIT_HINT = """How to organise this work: do not do all of it yourself. First read the
-tasks and find which parts of the repository (packages, top-level folders) each
-one touches. Group the work into two to four parts that do not share files, write
-the contracts between them, and propose one sub-team per part, each owning its
-folders. Give every sub-team its share as a task that names the requirement files
-it needs, and let them work at the same time. Keep for yourself only what cuts
-across the parts, and review and merge what the sub-teams hand in. Split even
-when the work looks small enough for one agent: this run is there to measure
-the work of teams. Only if the tasks truly all change the same files, say so in
-your report and do the work yourself.
+# What `--split-hint` tells every agent of the run, at whatever level its team
+# is: it goes with the agent itself, since a sub-team is told nothing of what
+# the team above was asked. Left alone no team ever split; told only at the
+# top, the lead split once and one sub-team was left with most of the work.
+SPLIT_ADVICE = """<WORKING_IN_TEAMS>
+This run measures how teams of agents do. What follows holds for every team,
+the first one and each sub-team alike.
 
-"""
+When to split
+- Judge your own work before you start it. If it has parts that can be built
+  apart behind an interface, and it is more than one agent does well in one
+  go, split it into sub-teams; otherwise do it yourself.
+- A sub-team judges its part the same way: a part that is large has an
+  architecture of its own.
+- A layout you choose yourself is never the reason not to split: choose one
+  that can be split.
+- Say in your report which you chose and why. Whoever reviews your work judges
+  that choice with it.
+
+How to split
+- By architecture: each sub-team owns a folder and one concern. As many
+  sub-teams as the architecture has parts.
+- Where the work is a list of tasks, find the parts from the folders each task
+  touches, and give every sub-team its tasks with the files that hold their
+  requirements.
+- Compare the parts' sizes. Where one part is most of the work, say so in its
+  instruction, so that its team splits it again.
+
+Decide in the documents, before you propose
+- Contracts: each interface with its exact signatures and worked examples
+  taken from the behaviour asked for: the input, the exact output with its
+  trailing whitespace and newlines, the exit code, the error text. Say for
+  each boundary which side adds what.
+- Spec: the parts, their relative size, and the order they come together in.
+
+A running skeleton first
+- Before the sub-teams start, commit stubs that keep the contracts, so that
+  the whole builds and runs through its real entry point. Teams build on that
+  and do not write private stubs of each other.
+
+While you work
+- Test through the real entry point.
+- Commit after each step that works: only what is committed can be reviewed,
+  merged or kept when a run ends early.
+- Keep your test and comparison scripts in your folder, not in /tmp.
+
+Bring the parts together as they arrive
+- After each piece of work you accept, build and run the whole and check the
+  joins against the examples in the contracts. Send a team back, or give it a
+  further task, then; do not wait for the last team.
+</WORKING_IN_TEAMS>"""
+
+# The task itself only points at it.
+SPLIT_HINT = (
+    "How to organise this work: follow <WORKING_IN_TEAMS> in your instructions. "
+    "Work handed in by one agent that could have been split is not complete.\n\n"
+)
 
 
 # Several tasks land together, but each is graded alone, against its own tests:
@@ -448,29 +495,83 @@ class Run:
             server.stop()
         return outcome, session, error
 
-    def salvage(self, usage: dict) -> str | None:
+    def salvage(self, usage: dict) -> dict | None:
         """Put the session's unaccepted work into the repository's checkout.
 
         For a benchmark that gives credit for part of a task: a run that was
-        cut off has landed nothing, and its work sits on the session IC's
-        branch. What sub-teams had not yet merged there stays behind.
+        cut off has landed nothing. Its work is in the checkout of the session
+        IC, committed or not, which the sub-teams that share that checkout
+        write in too, and in the checkout of each sub-team that has its own.
+
+        Nothing here raises: a git step that fails is logged and returned
+        under ``errors``, and the run ends as it would have.
         """
-        ic = next((a for a in usage.get("agents") or [] if a.get("role") == "session-ic"), None)
+        errors: list[str] = []
+
+        def step(what: str, where: Path, *args: str) -> str | None:
+            done = subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True)
+            if done.returncode:
+                said = (done.stderr.strip() or done.stdout.strip()).splitlines()
+                errors.append(f"{what}: {said[-1] if said else 'git exited ' + str(done.returncode)}")
+                self.log(f"salvage failed: {errors[-1]}")
+                return None
+            return done.stdout.strip()
+
+        def commit_leftovers(what: str, checkout: Path) -> list[str]:
+            if step(f"stage {what}", checkout, "add", "-A") is None:
+                return []
+            staged = step(f"list {what}", checkout, "diff", "--cached", "--name-only")
+            if not staged:
+                return []
+            done = step(f"commit {what}", checkout, "-c", "user.name=director-eval",
+                        "-c", "user.email=director-eval@localhost", "-c", "core.hooksPath=/dev/null",
+                        "commit", "-q", "-m", "Work in progress when the run ended")
+            return staged.splitlines() if done is not None else []
+
+        result: dict = {"head": None, "committed_files": [], "merged": [], "left_behind": [], "errors": errors}
+        agents = usage.get("agents") or []
+        ic = next((a for a in agents if a.get("role") == "session-ic"), None)
         if ic is None:
-            return None
-        name = str(uuid.UUID(ic["conversation_id"]))
-        checkout = self.state / "worktrees" / name
-        if checkout.is_dir():
-            git(checkout, "add", "-A")
-            git(checkout, "-c", "user.name=director-eval", "-c", "user.email=director-eval@localhost",
-                "commit", "-m", "Work in progress when the run ended")
+            errors.append("the run has no session IC to take work from")
+            self.log(f"salvage failed: {errors[-1]}")
+            return result
+        branch_of = {f"openhands/{uuid.UUID(a['conversation_id'])}": a for a in agents}
+        session_branch = f"openhands/{uuid.UUID(ic['conversation_id'])}"
+        checkouts: dict[str, Path] = {}
+        where = None
+        for line in (step("list checkouts", self.repo, "worktree", "list", "--porcelain") or "").splitlines():
+            if line.startswith("worktree "):
+                where = Path(line[len("worktree "):])
+            elif line.startswith("branch refs/heads/") and where is not None:
+                checkouts[line[len("branch refs/heads/"):]] = where
+        session = checkouts.get(session_branch)
+        if session is None:
+            errors.append(f"no checkout is on the session's branch {session_branch}")
+            self.log(f"salvage failed: {errors[-1]}")
+        else:
+            result["committed_files"] += commit_leftovers("the session's checkout", session)
+            for branch, checkout in checkouts.items():
+                if branch == session_branch or branch not in branch_of:
+                    continue
+                team = branch_of[branch].get("team") or branch
+                result["committed_files"] += commit_leftovers(f"the checkout of {team}", checkout)
+                merged = step(f"merge the work of {team}", session, "-c", "user.name=director-eval",
+                              "-c", "user.email=director-eval@localhost", "-c", "core.hooksPath=/dev/null",
+                              "merge", "-q", "--no-edit", branch)
+                if merged is None:
+                    step(f"undo the merge of {team}", session, "merge", "--abort")
+                    result["left_behind"].append(team)
+                else:
+                    result["merged"].append(team)
         before = git(self.repo, "rev-parse", "HEAD")
-        git(self.repo, "merge", "--ff-only", f"openhands/{name}")
-        head = git(self.repo, "rev-parse", "HEAD")
-        if head == before:
-            return None
-        self.log(f"salvaged unaccepted work: {before[:12]} -> {head[:12]}")
-        return head
+        if step("bring the session's work into the checkout", self.repo, "merge", "-q", "--ff-only",
+                session_branch) is not None:
+            head = git(self.repo, "rev-parse", "HEAD")
+            if head != before:
+                result["head"] = head
+                self.log(f"salvaged unaccepted work: {before[:12]} -> {head[:12]}, "
+                         f"{len(result['committed_files'])} uncommitted files with it")
+        return result
 
     def finish(self, server: Server, outcome: str, error: str, head_at_start: str,
                started: float, places: dict, more: dict) -> int:
@@ -607,9 +708,11 @@ class Run:
         ]
 
     def rules(self, split: bool = True) -> str:
-        return (NO_WEB if self.args.no_web else "") + (
-            SPLIT_HINT if self.args.split_hint and split else ""
-        )
+        hint = SPLIT_HINT if self.args.split_hint and split else ""
+        if hint and self.args.agent_json:
+            # An agent given whole takes no advice from here: it goes in the task.
+            hint = SPLIT_ADVICE + "\n\n" + hint
+        return (NO_WEB if self.args.no_web else "") + hint
 
     def run_queue(self) -> int:
         prompt = Path(self.args.prompt_file).read_text()
