@@ -193,7 +193,7 @@ def test_agents_think_as_much_as_claude_code_does_unless_told_otherwise() -> Non
     from director_eval_driver.run import agent_request
 
     args = Namespace(agent_json=None, model="anthropic/m", base_url=None,
-                     api_key_env=None, llm_json=None, no_web=False, command_wait=300, context_tokens=0, split_hint=False)
+                     api_key_env=None, llm_json=None, no_web=False, command_wait=300, context_tokens=0, split_hint=False, split_when="free")
     assert agent_request(args)["llm"]["reasoning_effort"] == "medium"
     assert agent_request(args)["tools"][0] == {"name": "terminal", "params": {"max_observation_wait_seconds": 300}}
     assert "condenser" not in agent_request(args)

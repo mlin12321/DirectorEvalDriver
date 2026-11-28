@@ -136,7 +136,7 @@ def agent_request(args: argparse.Namespace) -> dict:
         tools[0]["params"] = {"max_observation_wait_seconds": args.command_wait}
     agent: dict = {"llm": llm, "tools": tools}
     if args.split_hint:
-        agent["agent_context"] = {"system_message_suffix": SPLIT_ADVICE}
+        agent["agent_context"] = {"system_message_suffix": split_advice(args.split_when)}
     if args.context_tokens:
         # Left alone an agent's history only grows, and every call pays for
         # all of it: one long task read 32 million tokens in 120 calls.
@@ -163,7 +163,7 @@ them. Installing the dependencies the repository already names is allowed.
 # Told that unsplit work is incomplete, a lead handed in a stub within a
 # minute, called it too small to split and held to that through six reviews:
 # so the advice asks for a survey first and leaves the choice to the team.
-SPLIT_ADVICE = """<WORKING_IN_TEAMS>
+SPLIT_ADVICE_FORM = """<WORKING_IN_TEAMS>
 This run measures how teams of agents do. What follows holds for every team,
 the first one and each sub-team alike.
 
@@ -176,21 +176,7 @@ Survey before you build
   runs is a start, not something to hand in.
 - Size the work from the survey, never from the code you would write first.
 
-Whether to split
-- Splitting is a means, not a rule: nobody sends work back only because it
-  was not split. What counts is how much of what was asked is there and right.
-- One agent has one context and works on one thing at a time. Sub-teams work
-  at the same time, each with a fresh context on its own part. Where the
-  survey shows several areas that are each a real job, that is what sub-teams
-  are for: you keep the contracts, the skeleton and the joining.
-- Work that is one concern, or small, you do yourself. Say so in the spec.
-- You may split later too: when the list of what is still missing is long,
-  or you find the work larger than you took it for, give the missing areas to
-  sub-teams on top of what exists, instead of handing in less.
-- A sub-team judges its part the same way: a part that is large has an
-  architecture of its own.
-
-How to split
+{whether}How to split
 - By architecture: each sub-team owns a folder and one concern. As many
   sub-teams as the architecture has parts. Lay the code out so that it has
   such parts.
@@ -228,6 +214,49 @@ When you review
   missing or wrong, and name the areas; where they are many, say which could
   go to sub-teams. Do not send it back for the lack of a split alone.
 </WORKING_IN_TEAMS>"""
+
+# `--split-when`: `free` leaves the choice to the team (no team split under it,
+# each agent built everything alone); `early` asks for the choice right after
+# the survey, before anything is built.
+WHETHER_TO_SPLIT = {
+    "free": """Whether to split
+- Splitting is a means, not a rule: nobody sends work back only because it
+  was not split. What counts is how much of what was asked is there and right.
+- One agent has one context and works on one thing at a time. Sub-teams work
+  at the same time, each with a fresh context on its own part. Where the
+  survey shows several areas that are each a real job, that is what sub-teams
+  are for: you keep the contracts, the skeleton and the joining.
+- Work that is one concern, or small, you do yourself. Say so in the spec.
+- You may split later too: when the list of what is still missing is long,
+  or you find the work larger than you took it for, give the missing areas to
+  sub-teams on top of what exists, instead of handing in less.
+- A sub-team judges its part the same way: a part that is large has an
+  architecture of its own.
+
+""",
+    "early": """Whether to split
+- Decide it from the survey, before you build. Where the spec lists several
+  areas that are each a real job, split now: write the contracts, commit the
+  skeleton, propose the sub-teams, and let them build the areas. An agent that
+  builds everything first and splits afterwards leaves its sub-teams only
+  polish, and has spent the run alone.
+- One agent has one context and works on one thing at a time. Sub-teams work
+  at the same time, each with a fresh context on its own part. You keep the
+  contracts, the skeleton and the joining.
+- Work that is one concern, or small, you do yourself. Say so in the spec.
+- You may split later too: when the list of what is still missing is long,
+  give the missing areas to sub-teams on top of what exists, instead of
+  handing in less.
+- A sub-team judges its part the same way: a part that is large has an
+  architecture of its own.
+
+""",
+}
+
+
+def split_advice(when: str) -> str:
+    return SPLIT_ADVICE_FORM.replace("{whether}", WHETHER_TO_SPLIT[when])
+
 
 # The task itself only points at it.
 SPLIT_HINT = (
@@ -636,6 +665,7 @@ class Run:
             "model": self.args.model,
             "max_depth": self.args.max_depth,
             "split_hint": bool(self.args.split_hint),
+            "split_when": self.args.split_when if self.args.split_hint else None,
             "resumed": bool(self.args.resume),
             "wall_seconds": round(time.time() - started, 1),
             **more,
@@ -744,7 +774,7 @@ class Run:
         hint = SPLIT_HINT if self.args.split_hint and split else ""
         if hint and self.args.agent_json:
             # An agent given whole takes no advice from here: it goes in the task.
-            hint = SPLIT_ADVICE + "\n\n" + hint
+            hint = split_advice(self.args.split_when) + "\n\n" + hint
         return (NO_WEB if self.args.no_web else "") + hint
 
     def run_queue(self) -> int:
@@ -878,6 +908,9 @@ def _shared(run: argparse.ArgumentParser) -> None:
                      help="tokens of history past which an agent's older turns are summarised; 0 keeps all of it")
     run.add_argument("--idle-nudge", type=float, default=180,
                      help="seconds a session may sit idle, unsubmitted, before its IC is told to go on")
+    run.add_argument("--split-when", choices=sorted(WHETHER_TO_SPLIT), default="free",
+                     help="with --split-hint: `free` leaves splitting to each team, `early` asks "
+                          "for the choice right after the survey, before anything is built")
     run.add_argument("--split-hint", action="store_true",
                      help="tell the lead to split the work among sub-teams by the parts of the repository it touches")
     run.add_argument("--no-web", action="store_true",
