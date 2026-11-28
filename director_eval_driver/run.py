@@ -124,6 +124,17 @@ them. Installing the dependencies the repository already names is allowed.
 
 """
 
+SPLIT_HINT = """How to organise this work: do not do all of it yourself. First read the
+tasks and find which parts of the repository (packages, top-level folders) each
+one touches. Group the work into two to four parts that do not share files, write
+the contracts between them, and propose one sub-team per part, each owning its
+folders. Give every sub-team its share as a task that names the requirement files
+it needs, and let them work at the same time. Keep for yourself only what cuts
+across the parts, and review and merge what the sub-teams hand in. If the tasks
+truly all change the same files, say so in your report and do the work yourself.
+
+"""
+
 
 class Run:
     def __init__(self, args: argparse.Namespace) -> None:
@@ -378,6 +389,7 @@ class Run:
             "sdk_commit": sdk_commit(self.sdk),
             "model": self.args.model,
             "max_depth": self.args.max_depth,
+            "split_hint": bool(self.args.split_hint),
             "resumed": bool(self.args.resume),
             "wall_seconds": round(time.time() - started, 1),
             **more,
@@ -481,11 +493,13 @@ class Run:
             for call in map(json.loads, log.read_text().splitlines())
         ]
 
-    def rules(self) -> str:
-        return NO_WEB if self.args.no_web else ""
+    def rules(self, split: bool = True) -> str:
+        return (NO_WEB if self.args.no_web else "") + (
+            SPLIT_HINT if self.args.split_hint and split else ""
+        )
 
     def run_queue(self) -> int:
-        rules = self.rules() + Path(self.args.prompt_file).read_text()
+        prompt = Path(self.args.prompt_file).read_text()
         started = time.time()
         begun = self.start()
         if begun is None:
@@ -513,6 +527,8 @@ class Run:
             self.log(f"tasks waiting: {', '.join(names)}")
             head = git(self.repo, "rev-parse", "HEAD")
             self.args.timeout = max(deadline - time.time(), 1)
+            # One task alone is not worth a split.
+            rules = self.rules(split=len(tasks) > 1) + prompt
             outcome, session, error = self.one_session(api, server, self.queue_task(tasks, rules), head)
             entry = {"session_id": session.get("id"), "tasks": names, "outcome": outcome,
                      "review": session.get("review"), "submitted": []}
@@ -599,6 +615,8 @@ def _shared(run: argparse.ArgumentParser) -> None:
                           "not the checkouts): see director_eval_driver/traces.py")
     run.add_argument("--idle-nudge", type=float, default=180,
                      help="seconds a session may sit idle, unsubmitted, before its IC is told to go on")
+    run.add_argument("--split-hint", action="store_true",
+                     help="tell the lead to split the work among sub-teams by the parts of the repository it touches")
     run.add_argument("--no-web", action="store_true",
                      help="tell the agents to work from the repository alone, and refuse the web search and "
                           "fetch of an agent CLI (--agent-json); lookups are reported either way")

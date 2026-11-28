@@ -132,12 +132,19 @@ def test_a_queue_is_worked_session_by_session_and_submitted_by_tag(tmp_path: Pat
 
     threading.Thread(target=unlock_a_third, daemon=True).start()
     code, result, usage, _ = drive(
-        tmp_path, "solo", "--queue", str(queue), "--queue-idle", "4", command="queue"
+        tmp_path, "solo", "--queue", str(queue), "--queue-idle", "4", "--split-hint",
+        command="queue"
     )
 
     assert (code, result["outcome"]) == (0, "done")
     assert tags() == {"agent-impl-M1", "agent-impl-M2", "agent-impl-M3"}
     assert [one["tasks"] for one in result["sessions"]] == [["M1", "M2"], ["M3"]]
+    # The hint to split went with the two tasks, not with the one that came alone.
+    asked = [json.loads(line) for line in (tmp_path / "stub.jsonl").read_text().splitlines()]
+    hinted = {name for name in ("M1", "M3") for one in asked
+              if "propose one sub-team per part" in json.dumps(one) and f"- {name}: requirements" in json.dumps(one)}
+    assert hinted == {"M1"}
+    assert result["split_hint"] is True
     # The second session ran in the same org, and its agents are counted too.
     assert usage["tool_calls"]["submit_review"] == 2
     assert "unseated" not in usage["tool_calls_by_role"]
