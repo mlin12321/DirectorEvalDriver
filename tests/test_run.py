@@ -148,3 +148,24 @@ def test_a_queue_is_worked_session_by_session_and_submitted_by_tag(tmp_path: Pat
     # The second session ran in the same org, and its agents are counted too.
     assert usage["tool_calls"]["submit_review"] == 2
     assert "unseated" not in usage["tool_calls_by_role"]
+
+
+def test_each_task_is_submitted_at_the_commit_that_ends_it(tmp_path: Path) -> None:
+    from director_eval_driver.run import git, task_commits
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "t")
+
+    def commit(message: str) -> str:
+        git(repo, "commit", "-q", "--allow-empty", "-m", message)
+        return git(repo, "rev-parse", "HEAD")
+
+    base = commit("start")
+    commit("M1: first try\n\nTask-Done: M1")
+    second = commit("M1: fix\n\nTask-Done: M1")
+    third = commit("work\n\nTask-Done: M2.1\n")
+    commit("M3 without the line; Task-Done: M3 inside a sentence")
+    assert task_commits(repo, base, ["M1", "M2.1", "M3"]) == {"M1": second, "M2.1": third}

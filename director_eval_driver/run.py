@@ -138,6 +138,36 @@ your report and do the work yourself.
 """
 
 
+# Several tasks land together, but each is graded alone, against its own tests:
+# work for a later task can break an earlier task's tests. So each task is
+# submitted at the commit that ends its own work.
+TASK_DONE = "Task-Done"
+
+ONE_COMMIT_PER_TASK = (
+    "- Each task is graded on its own, at the commit that ends its work, so keep "
+    "the tasks apart in the history. Do them one at a time, in the order listed "
+    "(sub-teams may each take different tasks at the same time). Never put two "
+    "tasks' work into one commit. End each task with a commit whose message has "
+    f"the line `{TASK_DONE}: <task id>` on its own; at that commit the repository "
+    "must build and the task must be complete. If you change a task's work "
+    "later, put the line on the new last commit of that task as well. Repeat "
+    "this rule in every task you give a sub-team.\n"
+)
+
+
+def task_commits(repo: Path, base: str, names: list[str]) -> dict[str, str]:
+    """The newest commit since `base` that says it ends each task, where one does."""
+    found: dict[str, str] = {}
+    log = git(repo, "log", "--format=%H%x00%B%x01", f"{base}..HEAD")
+    for entry in log.split("\x01"):
+        commit, _, message = entry.strip().partition("\x00")
+        for line in message.splitlines():
+            label, _, name = line.strip().partition(":")
+            if label == TASK_DONE and name.strip() in names:
+                found.setdefault(name.strip(), commit)
+    return found
+
+
 class Run:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
@@ -472,7 +502,8 @@ class Run:
             f"- Never create a git tag. The system submits each task (tag "
             f"`{self.args.tag_prefix}<task id>`) itself once your work was reviewed, "
             "accepted and merged; a submission cannot be changed afterwards.\n"
-            "- Commit your work as usual. Only what is committed is merged.\n\n"
+            "- Commit your work as usual. Only what is committed is merged.\n"
+            f"{ONE_COMMIT_PER_TASK if len(tasks) > 1 else ''}\n"
             "--- Instructions of the benchmark ---\n\n"
             f"{rules}"
         )
@@ -533,12 +564,20 @@ class Run:
             rules = self.rules(split=len(tasks) > 1) + prompt
             outcome, session, error = self.one_session(api, server, self.queue_task(tasks, rules), head)
             entry = {"session_id": session.get("id"), "tasks": names, "outcome": outcome,
-                     "review": session.get("review"), "submitted": []}
+                     "review": session.get("review"), "submitted": [], "submitted_at": {}}
             if outcome == "landed":
+                # A task with no commit of its own is submitted with the whole session.
+                marked = task_commits(self.repo, head, names) if len(names) > 1 else {}
+                at_head = git(self.repo, "rev-parse", "HEAD")
                 for name in names:
-                    git(self.repo, "tag", self.args.tag_prefix + name)
+                    commit = marked.get(name, at_head)
+                    git(self.repo, "tag", self.args.tag_prefix + name, commit)
                     entry["submitted"].append(name)
-                self.log(f"submitted: {', '.join(names)} at {git(self.repo, 'rev-parse', 'HEAD')[:12]}")
+                    entry["submitted_at"][name] = {"commit": commit, "own_commit": name in marked}
+                self.log("submitted: " + ", ".join(
+                    f"{name} at {entry['submitted_at'][name]['commit'][:12]}"
+                    + ("" if name in marked or len(names) == 1 else " (session head)")
+                    for name in names))
             sessions.append(entry)
             record.write_text(json.dumps(sessions, indent=2) + "\n")
             if outcome != "landed":
