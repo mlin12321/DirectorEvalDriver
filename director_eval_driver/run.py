@@ -234,6 +234,7 @@ WHETHER_TO_SPLIT = {
   architecture of its own.
 
 """,
+    "always": None,
     "early": """Whether to split
 - Decide it from the survey, before you build. Where the spec lists several
   areas that are each a real job, split now: write the contracts, commit the
@@ -255,12 +256,26 @@ WHETHER_TO_SPLIT = {
 
 
 def split_advice(when: str) -> str:
-    return SPLIT_ADVICE_FORM.replace("{whether}", WHETHER_TO_SPLIT[when])
+    return SPLIT_ADVICE_FORM.replace(
+        "{whether}", WHETHER_TO_SPLIT["early" if when == "always" else when]
+    )
 
 
-# The task itself only points at it.
+# The task itself only points at it. Under `always` the task also says that it
+# is one for sub-teams: under `free` and `early` no lead split before it had
+# built everything, so whether teams help could not be seen at all.
 SPLIT_HINT = (
     "How to organise this work: follow <WORKING_IN_TEAMS> in your instructions.\n\n"
+)
+SPLIT_ALWAYS = (
+    "How to organise this work: it is given to you to be built by sub-teams. "
+    "Follow <WORKING_IN_TEAMS> in your instructions: survey what is asked, "
+    "write the spec and the contracts, commit the running skeleton, then "
+    "propose sub-teams by architecture and give them the areas. Do this "
+    "first; do not build the areas yourself. Your own work is the skeleton, "
+    "the joining, and checking the whole against what is asked as the teams' "
+    "work arrives. The sub-teams decide for themselves whether to split "
+    "further.\n\n"
 )
 
 
@@ -771,7 +786,9 @@ class Run:
         ]
 
     def rules(self, split: bool = True) -> str:
-        hint = SPLIT_HINT if self.args.split_hint and split else ""
+        hint = ""
+        if self.args.split_hint and split:
+            hint = SPLIT_ALWAYS if self.args.split_when == "always" else SPLIT_HINT
         if hint and self.args.agent_json:
             # An agent given whole takes no advice from here: it goes in the task.
             hint = split_advice(self.args.split_when) + "\n\n" + hint
@@ -910,7 +927,8 @@ def _shared(run: argparse.ArgumentParser) -> None:
                      help="seconds a session may sit idle, unsubmitted, before its IC is told to go on")
     run.add_argument("--split-when", choices=sorted(WHETHER_TO_SPLIT), default="free",
                      help="with --split-hint: `free` leaves splitting to each team, `early` asks "
-                          "for the choice right after the survey, before anything is built")
+                          "for the choice right after the survey, before anything is built, "
+                          "`always` also gives the task as one to be built by sub-teams")
     run.add_argument("--split-hint", action="store_true",
                      help="tell the lead to split the work among sub-teams by the parts of the repository it touches")
     run.add_argument("--no-web", action="store_true",
