@@ -101,10 +101,11 @@ class AllowProxy:
 class Forwarder:
     """Inside the sandbox: a local port that leads to the proxy's socket."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, port: int = 0):
         self.path = path
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.listener.bind(("127.0.0.1", 0))
+        self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.listener.bind(("127.0.0.1", port))
         self.listener.listen(256)
         self.port = self.listener.getsockname()[1]
         threading.Thread(target=self._accept, daemon=True).start()
@@ -152,3 +153,39 @@ def run_boxed(allowed: list[str], overlays: list[str], out: Path) -> int:
         return subprocess.run(command).returncode
     finally:
         shutil.rmtree(path.parent, ignore_errors=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """The two halves alone, for a container that was started with no network:
+
+        outside:  python -m director_eval_driver.netbox serve SOCKET --allow HOSTS --log FILE
+        inside:   python -m director_eval_driver.netbox forward SOCKET --port 3128
+
+    The socket's folder is mounted into the container. The driver inside
+    needs no `forward`: with `--net-allow` and $DIRECTOR_EVAL_NET_SOCKET set
+    it uses the socket itself.
+    """
+    import argparse
+    import time
+
+    parser = argparse.ArgumentParser(prog="director_eval_driver.netbox", description=main.__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("side", choices=["serve", "forward"])
+    parser.add_argument("socket")
+    parser.add_argument("--allow", default="", help="serve: hosts let through, comma-separated")
+    parser.add_argument("--log", default="net_refused.log", help="serve: where refusals are written")
+    parser.add_argument("--port", type=int, default=0, help="forward: the local port to listen on")
+    args = parser.parse_args(argv)
+    if args.side == "serve":
+        path = Path(args.socket)
+        path.unlink(missing_ok=True)
+        AllowProxy(path, [host.strip() for host in args.allow.split(",")], Path(args.log))
+        os.chmod(path, 0o777)  # the user inside the container is another one
+    else:
+        print(Forwarder(args.socket, args.port).port, flush=True)
+    while True:
+        time.sleep(3600)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

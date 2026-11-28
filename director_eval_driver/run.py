@@ -36,6 +36,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 from director_eval_driver.budget import Ledger, run_cost
@@ -120,7 +121,21 @@ def agent_request(args: argparse.Namespace) -> dict:
         llm["api_key"] = key
     if args.llm_json:
         llm.update(json.loads(args.llm_json))
-    return {"llm": llm, "tools": [{"name": name} for name in CODE_TOOLS]}
+    tools: list[dict] = [{"name": name} for name in CODE_TOOLS]
+    if args.command_wait:
+        # Left alone the terminal waits as long as a command keeps printing,
+        # so one that prints without end holds its agent for the whole run.
+        tools[0]["params"] = {"max_observation_wait_seconds": args.command_wait}
+    agent: dict = {"llm": llm, "tools": tools}
+    if args.context_tokens:
+        # Left alone an agent's history only grows, and every call pays for
+        # all of it: one long task read 32 million tokens in 120 calls.
+        agent["condenser"] = {
+            "kind": "LLMSummarizingCondenser",
+            "llm": {**llm, "usage_id": "condenser"},
+            "max_tokens": args.context_tokens,
+        }
+    return agent
 
 
 NO_WEB = """Rule for every agent that works on this, and for every sub-team (repeat it in
@@ -433,12 +448,39 @@ class Run:
             server.stop()
         return outcome, session, error
 
+    def salvage(self, usage: dict) -> str | None:
+        """Put the session's unaccepted work into the repository's checkout.
+
+        For a benchmark that gives credit for part of a task: a run that was
+        cut off has landed nothing, and its work sits on the session IC's
+        branch. What sub-teams had not yet merged there stays behind.
+        """
+        ic = next((a for a in usage.get("agents") or [] if a.get("role") == "session-ic"), None)
+        if ic is None:
+            return None
+        name = str(uuid.UUID(ic["conversation_id"]))
+        checkout = self.state / "worktrees" / name
+        if checkout.is_dir():
+            git(checkout, "add", "-A")
+            git(checkout, "-c", "user.name=director-eval", "-c", "user.email=director-eval@localhost",
+                "commit", "-m", "Work in progress when the run ended")
+        before = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "merge", "--ff-only", f"openhands/{name}")
+        head = git(self.repo, "rev-parse", "HEAD")
+        if head == before:
+            return None
+        self.log(f"salvaged unaccepted work: {before[:12]} -> {head[:12]}")
+        return head
+
     def finish(self, server: Server, outcome: str, error: str, head_at_start: str,
                started: float, places: dict, more: dict) -> int:
         """Report on the run from what it left, then stop the server."""
         api = Api(server.url) if server.process is not None else None
         usage = team_usage(api, places, server.conversations, self.price) if places else {}
         server.stop()
+        salvaged = None
+        if self.args.salvage and outcome not in ("landed", "done"):
+            salvaged = self.salvage(usage)
         if self.args.drop_worktrees:
             # Each is a full checkout; what was accepted is in the repository.
             shutil.rmtree(self.state / "worktrees", ignore_errors=True)
@@ -451,6 +493,8 @@ class Run:
             "outcome": outcome,
             "error": error,
             "landed": outcome in ("landed", "done"),
+            # Unaccepted work put into the checkout all the same (--salvage).
+            "salvaged": salvaged,
             "repo": str(self.repo),
             "head_at_start": head_at_start,
             "head_at_end": head,
@@ -692,6 +736,10 @@ def _shared(run: argparse.ArgumentParser) -> None:
     run.add_argument("--traces", metavar="DIR",
                      help="when the run ends, copy its record there (results, logs, every agent's events; "
                           "not the checkouts): see director_eval_driver/traces.py")
+    run.add_argument("--command-wait", type=float, default=300,
+                     help="seconds an agent waits on one command before it is handed back still running; 0 for no limit")
+    run.add_argument("--context-tokens", type=int, default=0,
+                     help="tokens of history past which an agent's older turns are summarised; 0 keeps all of it")
     run.add_argument("--idle-nudge", type=float, default=180,
                      help="seconds a session may sit idle, unsubmitted, before its IC is told to go on")
     run.add_argument("--split-hint", action="store_true",
@@ -705,6 +753,8 @@ def _shared(run: argparse.ArgumentParser) -> None:
     run.add_argument("--max-concurrent-runs", type=int, default=10, help="agents that may run at once")
     run.add_argument("--timeout", type=float, default=3600, help="seconds until the run is given up")
     run.add_argument("--poll", type=float, default=2.0, help="seconds between looks at the session")
+    run.add_argument("--salvage", action="store_true",
+                     help="when the run ends without landing, put the session's unaccepted work into the checkout")
     run.add_argument("--drop-worktrees", action="store_true", help="remove the agents' checkouts from the kept state at the end")
     run.add_argument("--resume", action="store_true", help="open a further session on the same state")
 

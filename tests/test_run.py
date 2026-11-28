@@ -1,7 +1,7 @@
 """The driver against a real director server and a scripted model: no tokens.
 
 Needs a software-director-sdk checkout with its environment synced, at
-``$DIRECTOR_SDK`` or beside this repository.
+``$DIRECTOR_SDK`` or two folders up, beside ``benchmarks/``.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import stub_llm  # noqa: E402
 
 from director_eval_driver.run import main  # noqa: E402
 
-SDK = Path(os.environ.get("DIRECTOR_SDK") or Path(__file__).parents[2] / "software-director-sdk")
+SDK = Path(os.environ.get("DIRECTOR_SDK") or Path(__file__).parents[3] / "software-director-sdk")
 pytestmark = pytest.mark.skipif(
     not (SDK / ".venv" / "bin" / "agent-server").exists(),
     reason=f"no synced director SDK at {SDK}",
@@ -192,7 +192,11 @@ def test_agents_think_as_much_as_claude_code_does_unless_told_otherwise() -> Non
     from director_eval_driver.run import agent_request
 
     args = Namespace(agent_json=None, model="anthropic/m", base_url=None,
-                     api_key_env=None, llm_json=None, no_web=False)
+                     api_key_env=None, llm_json=None, no_web=False, command_wait=300, context_tokens=0)
     assert agent_request(args)["llm"]["reasoning_effort"] == "medium"
+    assert agent_request(args)["tools"][0] == {"name": "terminal", "params": {"max_observation_wait_seconds": 300}}
+    assert "condenser" not in agent_request(args)
+    args.context_tokens = 150000
+    assert agent_request(args)["condenser"]["max_tokens"] == 150000
     args.llm_json = '{"reasoning_effort": "high"}'
     assert agent_request(args)["llm"]["reasoning_effort"] == "high"

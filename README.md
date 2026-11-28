@@ -16,7 +16,7 @@ conda activate director-eval
 export ANTHROPIC_API_KEY=...
 python -m director_eval_driver run \
   --repo /path/to/git/repo --prompt-file task.md --out out/run1 \
-  --sdk ../software-director-sdk \
+  --sdk ../../software-director-sdk \
   --model anthropic/claude-sonnet-5-5 --api-key-env ANTHROPIC_API_KEY
 ```
 
@@ -162,6 +162,31 @@ is one search away. Three settings, which add up:
 - `team_usage.json` lists under `web_lookups` every search, fetch and outside
   host in a command that an agent got through with.
 
+## ProgramBench
+
+Fork: `../ProgramBench-edit`. A task gives an executable and its documentation;
+the agent writes a program that behaves the same, with no internet. The fork's
+`scripts/run_director_eval.sh` runs one arm (`ARM=claude-code`,
+`director-solo` or `director-teams`) on tasks named in `INSTANCES` or drawn at
+random (`NUM_TASKS`, `SEED`, and `DIFFICULTY` or `LANGUAGE` to narrow), grades
+them with the benchmark's own `programbench eval`, and `scripts/compare_arms.py`
+puts the arms side by side.
+
+The task container runs with `--network none`. The director is installed into
+an image built on the task's own (`scripts/director/Dockerfile`), and the model's
+API is reached through the relay of `--net-allow`, whose two halves also run
+alone:
+
+```bash
+python -m director_eval_driver.netbox serve /tmp/dn/s --allow api.anthropic.com --log refused.log   # host
+python -m director_eval_driver.netbox forward /net/s --port 3128   # in the container, /tmp/dn mounted at /net
+```
+
+The driver inside the container needs no `forward`: with `--net-allow` and
+`DIRECTOR_EVAL_NET_SOCKET=/net/s` it uses the socket itself.
+
+Example calls of all of this are in `../../scripts/eval_*.sh`.
+
 ## Where results are kept
 
 `--traces DIR` copies the record of a run to DIR when it ends: `result.json`,
@@ -171,7 +196,7 @@ per-agent checkouts, which make up most of `--out`. `python -m
 director_eval_driver.traces OUT DEST` does the same for a run that is over.
 
 The SWE-Milestone script keeps everything under `data/DirectorEvalResults/`
-beside the repositories (`RESULTS_ROOT`):
+beside `benchmarks/` (`RESULTS_ROOT`):
 
 ```
 data/
@@ -179,6 +204,8 @@ data/
   DirectorEvalResults/
     swe-milestone/<trial>/        sample, settings, budget.json, summary.json,
                                   trials/<repo>/<trial>/{evaluation,log,director}/
+    programbench/<run>/           settings, sample, budget.json,
+                                  <task>/{submission.tar.gz,<task>.eval.json,director/}
 ```
 
 ## Tests
@@ -190,7 +217,7 @@ python -m pytest        # real server, scripted model (tests/stub_llm.py): no to
 ## SWE-Milestone
 
 Fork: `../SWE-Milestone-edit`. Data:
-`../data/SWE-Milestone-data` (Hugging Face, at tag v1.0.2). Agents run inside the
+`../../data/SWE-Milestone-data` (Hugging Face, at tag v1.0.2). Agents run inside the
 task container, so the adapter installs the director there from the mounted
 SDK checkout (a few minutes per trial).
 
