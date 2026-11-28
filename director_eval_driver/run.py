@@ -96,6 +96,13 @@ def git(repo: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
+# What Claude Code runs a model at when nothing is set (its traces say
+# `"effort": "medium"`). The SDK's own default is "high", which made the
+# director's agents think about six times as much as the baseline they are
+# compared with.
+REASONING_EFFORT = "medium"
+
+
 def agent_request(args: argparse.Namespace) -> dict:
     """The ``agent`` of the conversation the org's first IC starts from."""
     if args.agent_json:
@@ -105,7 +112,7 @@ def agent_request(args: argparse.Namespace) -> dict:
             relay = Path(__file__).with_name("acp_no_web.py")
             agent["acp_command"] = [sys.executable, str(relay), *agent["acp_command"]]
         return agent
-    llm: dict = {"model": args.model}
+    llm: dict = {"model": args.model, "reasoning_effort": REASONING_EFFORT}
     if args.base_url:
         llm["base_url"] = args.base_url
     key = os.environ.get(args.api_key_env, "") if args.api_key_env else ""
@@ -669,7 +676,7 @@ def _shared(run: argparse.ArgumentParser) -> None:
     run.add_argument("--model", default=os.environ.get("DIRECTOR_MODEL"), help="LiteLLM model name (or $DIRECTOR_MODEL)")
     run.add_argument("--base-url", default=os.environ.get("DIRECTOR_BASE_URL"))
     run.add_argument("--api-key-env", default="DIRECTOR_API_KEY", help="name of the variable that holds the API key")
-    run.add_argument("--llm-json", help="further LLM fields as JSON, e.g. '{\"reasoning_effort\": \"high\"}'")
+    run.add_argument("--llm-json", help="further LLM fields as JSON, e.g. '{\"reasoning_effort\": \"high\"}' (the default is medium, as in Claude Code)")
     run.add_argument("--agent-json", help="file with a whole agent to use instead (e.g. an ACPAgent)")
     run.add_argument("--max-depth", type=int, help="most levels of teams; 1 forbids sub-teams")
     run.add_argument("--max-teams", type=int)
