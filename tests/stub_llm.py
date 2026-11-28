@@ -1,7 +1,7 @@
 """An OpenAI-compatible model that plays every agent of an org from a script.
 
-It spends no tokens. ``solo`` has the session's IC commit one file and submit;
-``split`` has it write contracts, propose two sub-teams, give each its task
+It spends no tokens. ``solo`` has the session's IC write its spec, commit one file and submit;
+``split`` has it write its spec and contracts, propose two sub-teams, give each its task
 once its Manager approved, and accept what they submit. In both, whoever is
 asked to review accepts.
 
@@ -49,6 +49,11 @@ def _commit(folder: str, name: str) -> dict:
     return {"tool": "terminal", "args": {"command": command}}
 
 
+def _spec(name: str) -> dict:
+    # A team writes its spec before it works.
+    return {"tool": "write_spec", "args": {"command": "create", "file_text": f"# {name}\n"}}
+
+
 def reply_to(messages: list[dict], mode: str) -> dict:
     """What the agent whose conversation this is does next."""
     texts = [_text(message) for message in messages]
@@ -68,11 +73,15 @@ def reply_to(messages: list[dict], mode: str) -> dict:
         waiting = re.findall(r"`review_team` for team (\S+):", texts[asked[-1]])
         if _calls(messages[asked[-1] :], "review_team") < len(waiting):
             team = waiting[_calls(messages[asked[-1] :], "review_team")]
-            return {"tool": "review_team", "args": {"team": team, "decision": "accept"}}
+            return {
+                "tool": "review_team",
+                "args": {"team": team, "decision": "accept", "checked": "The task: done in the diff."},
+            }
 
     for name, folder in SUB_TEAMS.items():
         if any(f"the IC of the team {name!r}" in body for body in texts):
             script = [
+                _spec(name),
                 _commit(".", name),
                 {"tool": "submit_review", "args": {"summary": f"{name} is done."}},
             ]
@@ -94,11 +103,13 @@ def reply_to(messages: list[dict], mode: str) -> dict:
     if any(f"You are the IC of the team {TOP!r}" in body for body in texts):
         if mode == "solo":
             script = [
+                _spec(TOP),
                 _commit("solo", "Solo"),
                 {"tool": "submit_review", "args": {"summary": "Solo is done."}},
             ]
         else:
             script = [
+                _spec(TOP),
                 {
                     "tool": "write_contracts",
                     "args": {"command": "create", "file_text": "Each team adds one file.\n"},
