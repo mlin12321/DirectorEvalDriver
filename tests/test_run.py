@@ -184,3 +184,15 @@ def test_each_task_is_submitted_as_the_start_plus_its_own_commits(tmp_path: Path
     assert files(found["M2.1"]["commit"]) == {"base.txt", "two.txt", "all.txt"}
     assert found["M1"]["own_commits"] == 2 and found["M1"]["shared_commits"] == 1
     assert git(repo, "status", "--porcelain") == "" and git(repo, "worktree", "list").count("\n") == 0
+
+
+def test_agents_think_as_much_as_claude_code_does_unless_told_otherwise() -> None:
+    from argparse import Namespace
+
+    from director_eval_driver.run import agent_request
+
+    args = Namespace(agent_json=None, model="anthropic/m", base_url=None,
+                     api_key_env=None, llm_json=None, no_web=False)
+    assert agent_request(args)["llm"]["reasoning_effort"] == "medium"
+    args.llm_json = '{"reasoning_effort": "high"}'
+    assert agent_request(args)["llm"]["reasoning_effort"] == "high"

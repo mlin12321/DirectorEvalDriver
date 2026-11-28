@@ -38,7 +38,8 @@ Useful options: `--max-depth 1` forbids sub-teams (a solo director, for
 comparison); `--split-hint` tells the lead to split the work among sub-teams by
 the parts of the repository it touches (left alone, the director almost never
 splits); `--agent-json FILE` replaces the agent (for example an ACP agent);
-`--llm-json '{"reasoning_effort": "high"}'` adds LLM fields;
+`--llm-json '{"reasoning_effort": "high"}'` adds LLM fields (the agents run at
+`medium` by default, Claude Code's own default, not the SDK's `high`);
 `--drop-worktrees` removes the agents' checkouts from the kept state.
 
 `director-eval queue` is the same for a queue of tasks that grows while the
