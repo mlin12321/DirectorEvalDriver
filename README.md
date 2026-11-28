@@ -140,6 +140,25 @@ is one search away. Three settings, which add up:
 - `team_usage.json` lists under `web_lookups` every search, fetch and outside
   host in a command that an agent got through with.
 
+## Where results are kept
+
+`--traces DIR` copies the record of a run to DIR when it ends: `result.json`,
+`team_usage.json`, the logs, what was refused, the org's final state and every
+agent's events (`state/conversations/<id>/events/*.json`). It leaves out the
+per-agent checkouts, which make up most of `--out`. `python -m
+director_eval_driver.traces OUT DEST` does the same for a run that is over.
+
+The sampling scripts of both benchmarks keep everything under
+`DirectorEvalResults/` beside the repositories (`RESULTS_ROOT`):
+
+```
+DirectorEvalResults/
+  parallact/<run>/        sample, settings, runs/ (bundles), eval/ (grades),
+                          summary.json, traces/<turn>/ (named in each result.json)
+  swe-milestone/<trial>/  sample, settings, summary.json,
+                          trials/<repo>/<trial>/{evaluation,log,director}/
+```
+
 ## Tests
 
 ```bash

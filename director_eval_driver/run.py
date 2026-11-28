@@ -398,6 +398,7 @@ class Run:
             "times_the_ic_was_told_to_go_on": self.nudges,
             "network": self.network(),
             "web_tools_refused": self.web_refused(),
+            "traces": str(Path(self.args.traces).resolve()) if self.args.traces else None,
         }
         (self.out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         (self.out / "team_usage.json").write_text(json.dumps(usage, indent=2) + "\n")
@@ -405,6 +406,11 @@ class Run:
             f"{outcome}: head {head_at_start[:12]} -> {head[:12]}, "
             f"used_teams={usage.get('used_teams')}, ${self.cost:.2f}, {result['wall_seconds']}s"
         )
+        if self.args.traces:
+            from director_eval_driver.traces import save
+
+            self.log_file.flush()
+            save(self.out, Path(self.args.traces))
         return {"landed": 0, "done": 0, "budget": 3, "cost_limit": 3}.get(outcome, 1)
 
     def run(self) -> int:
@@ -588,6 +594,9 @@ def _shared(run: argparse.ArgumentParser) -> None:
                           "needs bubblewrap). What was refused is listed in result.json.")
     run.add_argument("--overlay", action="append", metavar="FILE=PATH",
                      help="with --net-allow: FILE is seen at PATH during the run (e.g. an agent's settings)")
+    run.add_argument("--traces", metavar="DIR",
+                     help="when the run ends, copy its record there (results, logs, every agent's events; "
+                          "not the checkouts): see director_eval_driver/traces.py")
     run.add_argument("--idle-nudge", type=float, default=180,
                      help="seconds a session may sit idle, unsubmitted, before its IC is told to go on")
     run.add_argument("--no-web", action="store_true",
