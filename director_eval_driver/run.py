@@ -193,12 +193,7 @@ Decide in the documents, before you propose
   each boundary which side adds what.
 - Spec: the parts, their relative size, and the order they come together in.
 
-A running skeleton first
-- Before the sub-teams start, commit stubs that keep the contracts, so that
-  the whole builds and runs through its real entry point. Teams build on that
-  and do not write private stubs of each other.
-
-While you work
+{first}While you work
 - Test through the real entry point.
 - Commit after each step that works: only what is committed can be reviewed,
   merged or kept when a run ends early.
@@ -235,6 +230,24 @@ WHETHER_TO_SPLIT = {
 
 """,
     "always": None,
+    "core": """Whether to split
+- Build a small whole that works yourself, before anything is split: it runs
+  through its real entry point and does the commonest things asked, however
+  plainly. You learn the work by building it, and every part gets code that
+  runs to start from.
+- Then go through what is asked again and write into the spec what is still
+  missing, as areas with a rough size. Where several of them are each a real
+  job, split now: sub-teams take the missing areas on top of what runs, and
+  you keep the common parts, the contracts and the joining.
+- Do not go on alone past that point: one agent has one context and works on
+  one thing at a time, while sub-teams work at the same time, each with a
+  fresh context on its own area.
+- What is left that is one concern, or small, you do yourself. Say so in the
+  spec.
+- A sub-team judges its part the same way: a part that is large has an
+  architecture of its own.
+
+""",
     "early": """Whether to split
 - Decide it from the survey, before you build. Where the spec lists several
   areas that are each a real job, split now: write the contracts, commit the
@@ -255,10 +268,29 @@ WHETHER_TO_SPLIT = {
 }
 
 
+# What a team commits before its sub-teams start: stubs that keep the
+# contracts, or under `core` the small whole it built.
+BEFORE_SUB_TEAMS = {
+    "skeleton": """A running skeleton first
+- Before the sub-teams start, commit stubs that keep the contracts, so that
+  the whole builds and runs through its real entry point. Teams build on that
+  and do not write private stubs of each other.
+
+""",
+    "core": """What runs comes first
+- The sub-teams start from the small whole you built and committed: lay it
+  out so that each area has its folder, and say in the contracts what of it
+  is common and stays yours. Teams build on that and do not write private
+  copies of each other's parts.
+
+""",
+}
+
+
 def split_advice(when: str) -> str:
     return SPLIT_ADVICE_FORM.replace(
         "{whether}", WHETHER_TO_SPLIT["early" if when == "always" else when]
-    )
+    ).replace("{first}", BEFORE_SUB_TEAMS["core" if when == "core" else "skeleton"])
 
 
 # The task itself only points at it. Under `always` the task also says that it
@@ -276,6 +308,15 @@ SPLIT_ALWAYS = (
     "the joining, and checking the whole against what is asked as the teams' "
     "work arrives. The sub-teams decide for themselves whether to split "
     "further.\n\n"
+)
+SPLIT_CORE = (
+    "How to organise this work: it is given to you to be built by a team. "
+    "Follow <WORKING_IN_TEAMS> in your instructions: build a small whole that "
+    "works yourself, then write into the spec what is still missing and give "
+    "those areas to sub-teams by architecture, on top of what runs. Do not "
+    "finish it alone. After the split your own work is the common parts, the "
+    "joining, and checking the whole against what is asked as the teams' work "
+    "arrives. The sub-teams decide for themselves whether to split further.\n\n"
 )
 
 
@@ -795,7 +836,9 @@ class Run:
     def rules(self, split: bool = True) -> str:
         hint = ""
         if self.args.split_hint and split:
-            hint = SPLIT_ALWAYS if self.args.split_when == "always" else SPLIT_HINT
+            hint = {"always": SPLIT_ALWAYS, "core": SPLIT_CORE}.get(
+                self.args.split_when, SPLIT_HINT
+            )
         if hint and self.args.agent_json:
             # An agent given whole takes no advice from here: it goes in the task.
             hint = split_advice(self.args.split_when) + "\n\n" + hint
@@ -935,7 +978,9 @@ def _shared(run: argparse.ArgumentParser) -> None:
     run.add_argument("--split-when", choices=sorted(WHETHER_TO_SPLIT), default="free",
                      help="with --split-hint: `free` leaves splitting to each team, `early` asks "
                           "for the choice right after the survey, before anything is built, "
-                          "`always` also gives the task as one to be built by sub-teams")
+                          "`always` also gives the task as one to be built by sub-teams, `core` as "
+                          "one where the lead builds a small working whole first and sub-teams "
+                          "take what is missing")
     run.add_argument("--split-hint", action="store_true",
                      help="tell the lead to split the work among sub-teams by the parts of the repository it touches")
     run.add_argument("--no-web", action="store_true",
