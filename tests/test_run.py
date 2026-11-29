@@ -223,6 +223,33 @@ def test_every_agent_is_told_how_to_split_when_the_run_asks_for_teams(tmp_path: 
     assert "When to split" not in task
 
 
+def test_every_agent_is_told_where_it_works_and_where_the_tasks_untracked_files_are(tmp_path: Path) -> None:
+    repo = new_repo(tmp_path)
+    (repo / "given.bin").write_bytes(b"as it came")
+
+    code, result, usage, _ = drive(tmp_path, "split", "--split-hint")
+
+    assert (code, result["outcome"], usage["used_teams"]) == (0, "landed", True)
+    kept = tmp_path / "out" / "given" / "given.bin"
+    assert kept.read_bytes() == b"as it came" and not os.access(kept, os.W_OK)
+    asked = [json.loads(line)["request"]["messages"] for line in (tmp_path / "stub.jsonl").read_text().splitlines()]
+    told = {}
+    for messages in asked:
+        system = "".join(_text(m) for m in messages if m["role"] == "system")
+        first = _first_text(messages)
+        if first.startswith("[director] You are the "):
+            told.setdefault(first.split(" (id")[0], f"`./given.bin` is `{kept}`" in system
+                            and f"in `{repo}` too: do not work there" in system)
+    assert len(told) >= 4 and all(told.values()), told
+    # The task itself is given as it was written.
+    assert any(_first_text(m).rstrip().endswith("Add the files.") for m in asked)
+
+
+def _text(message: dict) -> str:
+    content = message["content"]
+    return content if isinstance(content, str) else "".join(part.get("text", "") for part in content)
+
+
 def _first_text(messages: list[dict]) -> str:
     content = next(m for m in messages if m["role"] == "user")["content"]
     return content if isinstance(content, str) else "".join(part.get("text", "") for part in content)

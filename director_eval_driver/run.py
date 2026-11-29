@@ -112,8 +112,9 @@ def git(repo: Path, *args: str) -> str:
 REASONING_EFFORT = "medium"
 
 
-def agent_request(args: argparse.Namespace) -> dict:
-    """The ``agent`` of the conversation the org's first IC starts from."""
+def agent_request(args: argparse.Namespace, where: str = "") -> dict:
+    """The ``agent`` of the conversation the org's first IC starts from.
+    ``where`` is told to every agent of the run after its instructions."""
     if args.agent_json:
         agent = json.loads(Path(args.agent_json).read_text())
         if args.no_web and agent.get("acp_command"):
@@ -135,8 +136,11 @@ def agent_request(args: argparse.Namespace) -> dict:
         # so one that prints without end holds its agent for the whole run.
         tools[0]["params"] = {"max_observation_wait_seconds": args.command_wait}
     agent: dict = {"llm": llm, "tools": tools}
+    told = [where] if where else []
     if args.split_hint:
-        agent["agent_context"] = {"system_message_suffix": split_advice(args.split_when)}
+        told.append(split_advice(args.split_when))
+    if told:
+        agent["agent_context"] = {"system_message_suffix": "\n\n".join(told)}
     if args.context_tokens:
         # Left alone an agent's history only grows, and every call pays for
         # all of it: one long task read 32 million tokens in 120 calls.
@@ -155,6 +159,25 @@ own repository, its issues, pull requests or later versions, nor any copy of
 them. Installing the dependencies the repository already names is allowed.
 
 """
+
+# Told to every agent of a run: the director gives each team its own checkout,
+# which a task written for one working directory does not know of.
+WHERE_YOU_WORK = """<WHERE_YOU_WORK>
+A note from the system that runs this task; it is not part of the task.
+- You work in your own checkout of the repository: the directory your shell
+  starts in. Where the task speaks of the repository, the workspace or its
+  root, that checkout is meant.
+- Only what is committed in your checkout is collected. Work done anywhere
+  else on this machine is lost, in `{repo}` too: do not work there.
+{given}</WHERE_YOU_WORK>
+"""
+GIVEN_FILES = """- Files that came with the task but are not in git are not in your checkout.
+  They are kept unchanged, read-only, in `{kept}`:
+{files}
+  Read them there. What the task asks you to produce under such a path goes in
+  your checkout.
+"""
+
 
 # What `--split-hint` tells every agent of the run, at whatever level its team
 # is: it goes with the agent itself, since a sub-team is told nothing of what
@@ -404,6 +427,7 @@ class Run:
         self.nudges = 0
         os.environ["DIRECTOR_EVAL_WEB_REFUSED"] = str(self.out / "web_refused.log")
         self.stopped_by = ""
+        self.where = ""
 
     def log(self, text: str) -> None:
         line = f"{time.strftime('%H:%M:%S')} {text}"
@@ -442,7 +466,7 @@ class Run:
                     "task": task,
                     "at_workspace": True,
                     "conversation": {
-                        "agent": agent_request(self.args),
+                        "agent": agent_request(self.args, self.where),
                         "workspace": {"working_dir": str(self.repo)},
                         "autotitle": False,
                     },
@@ -765,6 +789,7 @@ class Run:
         return {"landed": 0, "done": 0, "budget": 3, "cost_limit": 3}.get(outcome, 1)
 
     def run(self) -> int:
+        self.where = self.where_you_work()
         task = self.rules() + Path(self.args.prompt_file).read_text()
         started = time.time()
         begun = self.start()
@@ -833,6 +858,27 @@ class Run:
             for call in map(json.loads, log.read_text().splitlines())
         ]
 
+    def where_you_work(self) -> str:
+        """What every agent is told of its checkout, with the task's files
+        that git does not hold put where each of them can read them."""
+        kept = self.out / "given"
+        listed = git(self.repo, "ls-files", "--others", "--exclude-standard", "-z")
+        names = sorted(name for name in listed.split("\0") if name)
+        for name in names:
+            copy = kept / name
+            if copy.exists():
+                continue
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(self.repo / name, copy)
+            copy.chmod(copy.stat().st_mode & 0o555)
+        if names:
+            self.log(f"kept for the agents in {kept}: {', '.join(names[:20])}")
+        shown = [f"  - `./{name}` is `{kept / name}`" for name in names[:20]]
+        if len(names) > 20:
+            shown.append(f"  - and {len(names) - 20} more, under the same paths")
+        given = GIVEN_FILES.format(kept=kept, files="\n".join(shown)) if names else ""
+        return WHERE_YOU_WORK.format(repo=self.repo, given=given)
+
     def rules(self, split: bool = True) -> str:
         hint = ""
         if self.args.split_hint and split:
@@ -842,9 +888,11 @@ class Run:
         if hint and self.args.agent_json:
             # An agent given whole takes no advice from here: it goes in the task.
             hint = split_advice(self.args.split_when) + "\n\n" + hint
-        return (NO_WEB if self.args.no_web else "") + hint
+        where = self.where + "\n" if self.where and self.args.agent_json else ""
+        return where + (NO_WEB if self.args.no_web else "") + hint
 
     def run_queue(self) -> int:
+        self.where = self.where_you_work()
         prompt = Path(self.args.prompt_file).read_text()
         started = time.time()
         begun = self.start()
