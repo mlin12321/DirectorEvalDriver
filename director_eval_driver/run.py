@@ -281,6 +281,48 @@ WHETHER_TO_SPLIT = {
   architecture of its own.
 
 """,
+    "tandem": """Whether to split
+- Split straight after the survey; do not build the work first. What the
+  sub-teams need from you to start is in the documents and the skeleton, not
+  in finished code.
+- Put the promises in the contracts: for each area its interface, with exact
+  signatures and worked examples; for each part that more than one area uses,
+  its name, where it is, and that it is yours.
+- Then work in tandem with the sub-teams. They build their areas; you build
+  the common parts, the ones they wait on first. Commit each piece as soon as
+  it works and tell the teams that use it, so that nobody waits for all of it.
+- Each sub-team answers for its area from end to end: the behaviour, its
+  checks through the one shared way of checking, and that it keeps the
+  contracts. A team that needs something of a common part that is not there
+  yet builds against the contract and says what it needs; it does not write
+  its own.
+- What is one concern, or small, you do yourself. Say so in the spec.
+- A sub-team judges its part the same way: a part that is large has an
+  architecture of its own.
+
+""",
+    "slices": """Whether to split
+- Split straight after the survey; do not build the work first, and do not
+  keep a core for yourself. The first working whole is built by the
+  sub-teams, each from its own area.
+- Put the promises in the contracts: for each area its interface, with exact
+  signatures and worked examples. Each part that more than one area uses
+  belongs to one sub-team, named in the contracts as its owner; the others
+  use it and ask that team for what it lacks.
+- Give each sub-team as its first task the thinnest slice of its area that the
+  commonest cases need. Join the slices as they arrive: that is the first
+  whole that works. Then give each team the depth of its area, by where the
+  whole falls shortest.
+- Each sub-team answers for its area from end to end: the behaviour, its
+  checks through the one shared way of checking, and that it keeps the
+  contracts.
+- You write no area's code. Your work is the contracts, the skeleton, the
+  joining after each accept, and checking the whole against what is asked.
+- What is one concern, or small, you do yourself. Say so in the spec.
+- A sub-team judges its part the same way: a part that is large has an
+  architecture of its own.
+
+""",
     "early": """Whether to split
 - Decide it from the survey, before you build. Where the spec lists several
   areas that are each a real job, split now: write the contracts, commit the
@@ -340,6 +382,27 @@ SPLIT_ALWAYS = (
     "first; do not build the areas yourself. Your own work is the skeleton, "
     "the joining, and checking the whole against what is asked as the teams' "
     "work arrives. The sub-teams decide for themselves whether to split "
+    "further.\n\n"
+)
+SPLIT_TANDEM = (
+    "How to organise this work: it is given to you to be built by a team. "
+    "Follow <WORKING_IN_TEAMS> in your instructions: survey what is asked, "
+    "write the spec and the contracts, commit the running skeleton with the "
+    "one way to check the whole, then propose sub-teams by architecture. Do "
+    "not build the work before you split. While the sub-teams build their "
+    "areas, build the common parts yourself, commit each as soon as it works, "
+    "and join and check the whole as their work arrives. The sub-teams decide "
+    "for themselves whether to split further.\n\n"
+)
+SPLIT_SLICES = (
+    "How to organise this work: it is given to you to be built by a team. "
+    "Follow <WORKING_IN_TEAMS> in your instructions: survey what is asked, "
+    "write the spec and the contracts, commit the running skeleton with the "
+    "one way to check the whole, then propose sub-teams by architecture. Do "
+    "not build the work before you split, and keep no core for yourself: each "
+    "common part belongs to one sub-team. Give each team the thinnest slice of "
+    "its area first, join the slices into the first whole that works, then "
+    "give the depth. The sub-teams decide for themselves whether to split "
     "further.\n\n"
 )
 SPLIT_CORE = (
@@ -900,7 +963,12 @@ class Run:
     def rules(self, split: bool = True) -> str:
         hint = ""
         if self.args.split_hint and split:
-            hint = {"always": SPLIT_ALWAYS, "core": SPLIT_CORE}.get(
+            hint = {
+                "always": SPLIT_ALWAYS,
+                "core": SPLIT_CORE,
+                "tandem": SPLIT_TANDEM,
+                "slices": SPLIT_SLICES,
+            }.get(
                 self.args.split_when, SPLIT_HINT
             )
         if hint and self.args.agent_json:
@@ -1047,7 +1115,9 @@ def _shared(run: argparse.ArgumentParser) -> None:
                           "for the choice right after the survey, before anything is built, "
                           "`always` also gives the task as one to be built by sub-teams, `core` as "
                           "one where the lead builds a small working whole first and sub-teams "
-                          "take what is missing")
+                          "take what is missing, `tandem` as one where the lead splits at once "
+                          "and builds the common parts while the sub-teams build theirs, `slices` "
+                          "as one where the sub-teams build the first working whole too")
     run.add_argument("--split-hint", action="store_true",
                      help="tell the lead to split the work among sub-teams by the parts of the repository it touches")
     run.add_argument("--no-web", action="store_true",
