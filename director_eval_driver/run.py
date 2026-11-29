@@ -172,10 +172,11 @@ A note from the system that runs this task; it is not part of the task.
 {given}</WHERE_YOU_WORK>
 """
 GIVEN_FILES = """- Files that came with the task but are not in git are not in your checkout.
-  They are kept unchanged, read-only, in `{kept}`:
+  They are where they came, in `{kept}`:
 {files}
-  Read them there. What the task asks you to produce under such a path goes in
-  your checkout.
+  Use them there and leave them as they are: that is all you do in that
+  directory. What the task asks you to produce under such a path goes in your
+  checkout.
 """
 
 
@@ -868,20 +869,15 @@ class Run:
         ]
 
     def where_you_work(self) -> str:
-        """What every agent is told of its checkout, with the task's files
-        that git does not hold put where each of them can read them."""
-        kept = self.out / "given"
+        """What every agent is told of its checkout, and of the task's files
+        that git does not hold and so no checkout has."""
+        # Left where they are: one may be closed to reading, which a copy
+        # would need (a program given to be run and not taken apart).
+        kept = self.repo
         listed = git(self.repo, "ls-files", "--others", "--exclude-standard", "-z")
         names = sorted(name for name in listed.split("\0") if name)
-        for name in names:
-            copy = kept / name
-            if copy.exists():
-                continue
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(self.repo / name, copy)
-            copy.chmod(copy.stat().st_mode & 0o555)
         if names:
-            self.log(f"kept for the agents in {kept}: {', '.join(names[:20])}")
+            self.log(f"not in git, pointed out to the agents: {', '.join(names[:20])}")
         shown = [f"  - `./{name}` is `{kept / name}`" for name in names[:20]]
         if len(names) > 20:
             shown.append(f"  - and {len(names) - 20} more, under the same paths")

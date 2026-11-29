@@ -230,8 +230,8 @@ def test_every_agent_is_told_where_it_works_and_where_the_tasks_untracked_files_
     code, result, usage, _ = drive(tmp_path, "split", "--split-hint")
 
     assert (code, result["outcome"], usage["used_teams"]) == (0, "landed", True)
-    kept = tmp_path / "out" / "given" / "given.bin"
-    assert kept.read_bytes() == b"as it came" and not os.access(kept, os.W_OK)
+    kept = repo / "given.bin"
+    assert kept.read_bytes() == b"as it came"
     asked = [json.loads(line)["request"]["messages"] for line in (tmp_path / "stub.jsonl").read_text().splitlines()]
     told = {}
     for messages in asked:
