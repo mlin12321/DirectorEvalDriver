@@ -313,6 +313,25 @@ def test_work_cut_off_is_put_into_the_checkout_committed_or_not(tmp_path: Path) 
         ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 
 
+def test_work_cut_off_after_an_earlier_landing_is_still_put_into_the_checkout(tmp_path: Path) -> None:
+    from director_eval_driver.run import Run, git
+
+    run, usage, repo = scratch_session(tmp_path)
+    session_branch = f"openhands/{__import__('uuid').UUID(usage['agents'][0]['conversation_id'])}"
+    # The lead's first work was accepted and landed as a commit of the
+    # checkout's own; the teams went on after it.
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+        "merge", "-q", "--no-ff", "-m", "Merge the work of team Bench", session_branch)
+
+    salvaged = Run.salvage(run, usage)
+
+    assert files(repo) >= {"shared.txt", "sub/late.txt", "fits.txt"}
+    assert set(salvaged["committed_files"]) == {"sub/late.txt", "fits.txt"}
+    assert [e for e in salvaged["errors"] if not e.startswith("merge the work of clashes:")] == []
+    assert salvaged["head"] == git(repo, "rev-parse", "HEAD")
+    assert "Merge the work of team Bench" in git(repo, "log", "--format=%s")
+
+
 def test_a_salvage_that_cannot_work_says_why_and_does_not_raise(tmp_path: Path) -> None:
     import shutil
 

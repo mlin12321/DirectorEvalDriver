@@ -719,9 +719,20 @@ class Run:
         # The checkout takes the session's tree as it is: a file an agent
         # committed replaces an untracked one of that name in the checkout
         # (a benchmark's own `./executable`), which a merge would refuse.
+        follows = subprocess.run(
+            ["git", "-C", str(self.repo), "merge-base", "--is-ancestor", "HEAD", session_branch],
+            capture_output=True,
+        ).returncode == 0
+        if not follows and session is not None:
+            # Work accepted earlier landed in the checkout as a commit of its
+            # own, which the session's branch does not hold: take it in first.
+            follows = step("take what landed earlier into the session's work", session,
+                           "-c", "user.name=director-eval", "-c", "user.email=director-eval@localhost",
+                           "-c", "core.hooksPath=/dev/null", "merge", "-q", "--no-edit", before) is not None
+            if not follows:
+                step("undo taking in what landed earlier", session, "merge", "--abort")
         if (
-            step("check that the session's work follows the checkout's", self.repo,
-                 "merge-base", "--is-ancestor", "HEAD", session_branch) is not None
+            follows
             and step("bring the session's work into the checkout", self.repo,
                      "reset", "-q", "--hard", session_branch) is not None
         ):
