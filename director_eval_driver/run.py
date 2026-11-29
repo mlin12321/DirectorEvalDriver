@@ -145,7 +145,9 @@ def agent_request(args: argparse.Namespace, where: str = "") -> dict:
         # Left alone an agent's history only grows, and every call pays for
         # all of it: one long task read 32 million tokens in 120 calls.
         agent["condenser"] = {
-            "kind": "LLMSummarizingCondenser",
+            # Counted as the provider counts: the count made on this machine
+            # was about half of it, and let histories grow to twice the limit.
+            "kind": "ReportedTokensCondenser",
             "llm": {**llm, "usage_id": "condenser"},
             "max_tokens": args.context_tokens,
         }
@@ -1036,7 +1038,8 @@ def _shared(run: argparse.ArgumentParser) -> None:
     run.add_argument("--command-wait", type=float, default=300,
                      help="seconds an agent waits on one command before it is handed back still running; 0 for no limit")
     run.add_argument("--context-tokens", type=int, default=0,
-                     help="tokens of history past which an agent's older turns are summarised; 0 keeps all of it")
+                     help="tokens of history, as the provider counts them, past which an agent's older "
+                          "turns are summarised; 0 keeps all of it")
     run.add_argument("--idle-nudge", type=float, default=180,
                      help="seconds a session may sit idle, unsubmitted, before its IC is told to go on")
     run.add_argument("--split-when", choices=sorted(WHETHER_TO_SPLIT), default="free",
