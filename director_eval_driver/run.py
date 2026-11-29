@@ -258,6 +258,13 @@ WHETHER_TO_SPLIT = {
   through its real entry point and does the commonest things asked, however
   plainly. You learn the work by building it, and every part gets code that
   runs to start from.
+- Give it real effort: a good part of the whole work is yours here. Build it
+  the way the finished work will be built, not as a stand-in to be thrown
+  away, and check it against what is asked on the commonest cases before you
+  go on.
+- Give each area that will be split its place in it now: the whole already
+  calls each area where its work will go, through what the contracts name. A
+  sub-team's work then takes effect when it lands, with nothing left to wire.
 - Then go through what is asked again and write into the spec what is still
   missing, as areas with a rough size. Where several of them are each a real
   job, split now: sub-teams take the missing areas on top of what runs, and
@@ -339,7 +346,9 @@ SPLIT_CORE = (
     "those areas to sub-teams by architecture, on top of what runs. Do not "
     "finish it alone. After the split your own work is the common parts, the "
     "joining, and checking the whole against what is asked as the teams' work "
-    "arrives. The sub-teams decide for themselves whether to split further.\n\n"
+    "arrives: after each accept, build the whole, run your check, and give "
+    "the next task by where it falls shortest. The sub-teams decide for "
+    "themselves whether to split further.\n\n"
 )
 
 
