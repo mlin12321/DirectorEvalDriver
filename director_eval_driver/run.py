@@ -58,6 +58,7 @@ NO_HUMAN = (
 )
 # The most times the driver answers one escalation before it calls the run blocked.
 MOST_ANSWERS = 5
+NO_EVENT_LIMIT = 1_000_000
 # Said to an IC whose turn ended with the work neither submitted nor blocked:
 # with a human at the screen, the human would say it.
 NUDGE = (
@@ -163,6 +164,11 @@ def agent_request(args: argparse.Namespace, where: str = "") -> dict:
             "kind": "ReportedTokensCondenser",
             "llm": {**llm, "usage_id": "condenser"},
             "max_tokens": args.context_tokens,
+            # The condenser also cuts a history of more than 240 events,
+            # whatever their size: agents here take several hundred steps and
+            # lost half of what they knew every 120 of them. Tokens alone
+            # decide.
+            "max_size": NO_EVENT_LIMIT,
         }
     return agent
 

@@ -199,6 +199,8 @@ def test_agents_think_as_much_as_claude_code_does_unless_told_otherwise() -> Non
     assert "condenser" not in agent_request(args)
     args.context_tokens = 150000
     assert agent_request(args)["condenser"]["max_tokens"] == 150000
+    # Tokens alone decide: the count of events never cuts a history.
+    assert agent_request(args)["condenser"]["max_size"] >= 1_000_000
     args.llm_json = '{"reasoning_effort": "high"}'
     assert agent_request(args)["llm"]["reasoning_effort"] == "high"
 
