@@ -75,6 +75,19 @@ SENT_BACK = (
     "it to sub-teams where it is more than you can do, then call "
     "`submit_review`."
 )
+# Said to every IC when the run's time is nearly up (`--grace`).
+CLOSING = (
+    "[no human is watching this run] The run ends in {minutes} minutes. Start "
+    "nothing new. Finish or undo the change you are in the middle of, so that "
+    "what you have builds and runs, and commit it: only committed work is "
+    "kept. {role}"
+)
+CLOSING_LEAD = (
+    "As the lead, also review what your sub-teams have submitted, accept what "
+    "builds with the whole, and leave the whole committed in a state that "
+    "builds and runs."
+)
+CLOSING_TEAM = "If it meets your task, submit it for review at once."
 
 
 class Api:
@@ -513,6 +526,7 @@ class Run:
         self.answered: list[dict] = []
         self.answers_of: dict[str, int] = {}
         self.nudges = 0
+        self.closed = False
         os.environ["DIRECTOR_EVAL_WEB_REFUSED"] = str(self.out / "web_refused.log")
         self.stopped_by = ""
         self.where = ""
@@ -637,6 +651,7 @@ class Run:
         session: dict = {}
         outcome = "timeout"
         idle_since: float | None = None
+        closing = deadline - self.args.grace if self.args.grace else None
         while time.time() < deadline:
             status, body = api.call("GET", f"/api/director/org/sessions/{session_id}")
             if status != 200:
@@ -644,6 +659,9 @@ class Run:
                 outcome = "lost"
                 break
             session = body
+            if closing is not None and time.time() >= closing:
+                closing = None
+                self.close(api, session)
             shown = json.dumps(session, sort_keys=True)
             if shown != seen:
                 seen = shown
@@ -691,6 +709,25 @@ class Run:
             time.sleep(self.args.poll)
         trace.close()
         return outcome, session
+
+    def close(self, api: Api, session: dict) -> None:
+        """Tell every IC that the run is about to end, so that it ends on a commit."""
+        minutes = max(round(self.args.grace / 60), 1)
+        told = 0
+        for team in session["teams"]:
+            lead = team.get("id", "").startswith("root@")
+            for agent in team.get("agents") or []:
+                if agent.get("role") != "ic" or not agent.get("conversation_id"):
+                    continue
+                text = CLOSING.format(minutes=minutes, role=CLOSING_LEAD if lead else CLOSING_TEAM)
+                status, _ = api.call(
+                    "POST",
+                    f"/api/conversations/{agent['conversation_id']}/events",
+                    {"role": "user", "content": [{"type": "text", "text": text}], "run": True},
+                )
+                told += status == 200
+        self.closed = True
+        self.log(f"{minutes} minutes are left: told {told} ICs to finish and commit")
 
     def start(self) -> tuple[Server, str] | None:
         """Start the server, unless the budget is already spent."""
@@ -748,6 +785,10 @@ class Run:
             return done.stdout.strip()
 
         def commit_leftovers(what: str, checkout: Path) -> list[str]:
+            if self.closed:
+                # The agents were told to commit what builds: what is still
+                # loose is what they did not finish.
+                return []
             if step(f"stage {what}", checkout, "add", "-A") is None:
                 return []
             staged = step(f"list {what}", checkout, "diff", "--cached", "--name-only")
@@ -1141,6 +1182,9 @@ def _shared(run: argparse.ArgumentParser) -> None:
                      help="dollars per million cached input tokens (default: a tenth of --price-in, writes at 1.25)")
     run.add_argument("--max-concurrent-runs", type=int, default=10, help="agents that may run at once")
     run.add_argument("--timeout", type=float, default=3600, help="seconds until the run is given up")
+    run.add_argument("--grace", type=float, default=0,
+                     help="seconds before the timeout at which every IC is told to finish and commit; "
+                          "salvage then takes committed work only")
     run.add_argument("--poll", type=float, default=2.0, help="seconds between looks at the session")
     run.add_argument("--salvage", action="store_true",
                      help="when the run ends without landing, put the session's unaccepted work into the checkout")

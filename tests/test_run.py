@@ -289,7 +289,7 @@ def scratch_session(tmp_path: Path) -> tuple[SimpleNamespace, dict, Path]:
     git(clashes, "add", "-A")
     git(clashes, *as_agent, "commit", "-qm", "clashes with the lead")
     lines: list[str] = []
-    run = SimpleNamespace(repo=repo, state=tmp_path / "state", log=lines.append)
+    run = SimpleNamespace(repo=repo, state=tmp_path / "state", log=lines.append, closed=False)
     return run, {"agents": agents}, repo
 
 
@@ -311,6 +311,45 @@ def test_work_cut_off_is_put_into_the_checkout_committed_or_not(tmp_path: Path) 
     assert len(salvaged["errors"]) == 1 and salvaged["errors"][0].startswith("merge the work of clashes:")
     assert salvaged["head"] == subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+def test_after_the_closing_notice_only_committed_work_is_kept(tmp_path: Path) -> None:
+    from director_eval_driver.run import Run
+
+    run, usage, repo = scratch_session(tmp_path)
+    run.closed = True
+
+    salvaged = Run.salvage(run, usage)
+
+    assert "shared.txt" in files(repo)
+    assert not files(repo) & {"sub/late.txt", "fits.txt"}
+    assert salvaged["committed_files"] == []
+
+
+def test_every_ic_is_told_when_the_run_is_about_to_end() -> None:
+    from director_eval_driver.run import CLOSING_LEAD, CLOSING_TEAM, Run
+
+    sent: list[tuple[str, str]] = []
+
+    def call(method: str, path: str, body: dict) -> tuple[int, dict]:
+        sent.append((path, body["content"][0]["text"]))
+        assert body["run"] is True
+        return 200, {}
+
+    lines: list[str] = []
+    run = SimpleNamespace(args=SimpleNamespace(grace=300), closed=False, log=lines.append)
+    session = {"teams": [
+        {"id": "root@s1@lead", "agents": []},
+        {"id": "root@s1", "agents": [{"role": "ic", "conversation_id": "lead"},
+                                     {"role": "manager", "conversation_id": "manager"}]},
+        {"id": "src.a@s1", "agents": [{"role": "ic", "conversation_id": "team"}]},
+    ]}
+
+    Run.close(run, SimpleNamespace(call=call), session)
+
+    assert run.closed
+    assert [path for path, _ in sent] == ["/api/conversations/lead/events", "/api/conversations/team/events"]
+    assert "5 minutes" in sent[0][1] and CLOSING_LEAD in sent[0][1] and CLOSING_TEAM in sent[1][1]
 
 
 def test_work_cut_off_after_an_earlier_landing_is_still_put_into_the_checkout(tmp_path: Path) -> None:
