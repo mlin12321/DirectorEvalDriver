@@ -339,7 +339,7 @@ def test_every_ic_is_told_when_the_run_is_about_to_end() -> None:
 
     sent: list[tuple[str, str]] = []
 
-    def call(method: str, path: str, body: dict) -> tuple[int, dict]:
+    def call(method: str, path: str, body: dict, timeout: float = 120) -> tuple[int, dict]:
         sent.append((path, body["content"][0]["text"]))
         assert body["run"] is True
         return 200, {}
