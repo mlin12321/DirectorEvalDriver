@@ -89,6 +89,20 @@ CLOSING_LEAD = (
     "builds and runs."
 )
 CLOSING_TEAM = "If it meets your task, submit it for review at once."
+# `--sub-agents`: said to every agent that has the `task` tool.
+SUB_AGENTS_ADVICE = """<SUB_AGENTS>
+You have the `task` tool, which starts an agent that does one piece of work
+for you and reports back.
+- Finding out what is asked for is leg-work that splits: where its parts do
+  not depend on each other, start one agent for each part in a single reply,
+  so that they work side by side.
+- Tell each all it needs, since it knows nothing of your work: the full paths
+  of the files it uses, what to find out, and what to report (the cases and
+  the exact results it saw).
+- Write what they report into the spec, and into the contracts where
+  sub-teams need it: only what is written down is kept and handed on.
+- Building a part that someone should own is a sub-team's work, not theirs.
+</SUB_AGENTS>"""
 
 
 class Api:
@@ -149,8 +163,12 @@ def agent_request(args: argparse.Namespace, where: str = "") -> dict:
         # Left alone the terminal waits as long as a command keeps printing,
         # so one that prints without end holds its agent for the whole run.
         tools[0]["params"] = {"max_observation_wait_seconds": args.command_wait}
+    if args.sub_agents:
+        tools.append({"name": "task_tool_set"})
     agent: dict = {"llm": llm, "tools": tools}
     told = [where] if where else []
+    if args.sub_agents:
+        told.append(SUB_AGENTS_ADVICE)
     if args.split_hint:
         told.append(split_advice(args.split_when))
     if told:
@@ -1187,6 +1205,9 @@ def _shared(run: argparse.ArgumentParser) -> None:
     run.add_argument("--price-cache-read", type=float,
                      help="dollars per million cached input tokens (default: a tenth of --price-in, writes at 1.25)")
     run.add_argument("--max-concurrent-runs", type=int, default=10, help="agents that may run at once")
+    run.add_argument("--sub-agents", action="store_true",
+                     help="give every agent the `task` tool, which starts agents held as itself, "
+                          "and say what it is for")
     run.add_argument("--timeout", type=float, default=3600, help="seconds until the run is given up")
     run.add_argument("--grace", type=float, default=0,
                      help="seconds before the timeout at which every IC is told to finish and commit; "

@@ -193,12 +193,18 @@ def test_agents_think_as_much_as_claude_code_does_unless_told_otherwise() -> Non
     from director_eval_driver.run import agent_request
 
     args = Namespace(agent_json=None, model="anthropic/m", base_url=None,
-                     api_key_env=None, llm_json=None, no_web=False, command_wait=300, context_tokens=0, split_hint=False, split_when="free")
+                     api_key_env=None, llm_json=None, no_web=False, command_wait=300, context_tokens=0, split_hint=False, split_when="free", sub_agents=False)
     assert agent_request(args)["llm"]["reasoning_effort"] == "medium"
     assert agent_request(args)["tools"][0] == {"name": "terminal", "params": {"max_observation_wait_seconds": 300}}
     assert "condenser" not in agent_request(args)
     args.context_tokens = 150000
     assert agent_request(args)["condenser"]["max_tokens"] == 150000
+    assert "task_tool_set" not in [tool["name"] for tool in agent_request(args)["tools"]]
+    args.sub_agents = True
+    asked = agent_request(args)
+    assert asked["tools"][-1] == {"name": "task_tool_set"}
+    assert "<SUB_AGENTS>" in asked["agent_context"]["system_message_suffix"]
+    args.sub_agents = False
     # Tokens alone decide: the count of events never cuts a history.
     assert agent_request(args)["condenser"]["max_size"] >= 1_000_000
     args.llm_json = '{"reasoning_effort": "high"}'
