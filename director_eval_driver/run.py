@@ -744,11 +744,18 @@ class Run:
                 if agent.get("role") != "ic" or not agent.get("conversation_id"):
                     continue
                 text = CLOSING.format(minutes=minutes, role=CLOSING_LEAD if lead else CLOSING_TEAM)
-                status, _ = api.call(
-                    "POST",
-                    f"/api/conversations/{agent['conversation_id']}/events",
-                    {"role": "user", "content": [{"type": "text", "text": text}], "run": True},
-                )
+                try:
+                    status, _ = api.call(
+                        "POST",
+                        f"/api/conversations/{agent['conversation_id']}/events",
+                        {"role": "user", "content": [{"type": "text", "text": text}], "run": True},
+                        timeout=20,
+                    )
+                except OSError as problem:
+                    # An agent inside a long tool call (waiting for the agents
+                    # it started) takes no message until the call is over.
+                    self.log(f"the closing notice did not reach {agent['conversation_id']}: {problem}")
+                    continue
                 told += status == 200
         self.closed = True
         self.log(f"{minutes} minutes are left: told {told} ICs to finish and commit")
