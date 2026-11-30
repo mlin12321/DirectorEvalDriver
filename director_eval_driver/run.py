@@ -201,6 +201,9 @@ Survey before you build
 - The work is done when all of that behaviour is there. A small version that
   runs is a start, not something to hand in.
 - Size the work from the survey, never from the code you would write first.
+- The survey is done once, by the team that splits. A sub-team starts from
+  what it was given (its task, the contracts, the spec above) and looks only
+  into what they leave open; its first commit is code, not a second survey.
 
 {whether}How to split
 - By architecture: each sub-team owns a folder and one concern. As many
@@ -218,17 +221,27 @@ Decide in the documents, before you propose
   trailing whitespace and newlines, the exit code, the error text. Say for
   each boundary which side adds what.
 - Spec: the parts, their relative size, and the order they come together in.
+- Everything the survey found goes into these documents and into each team's
+  task: for each area the cases, the exact results you saw, the pitfalls. A
+  sub-team should be able to build its area from them without asking the
+  reference again what you already asked it.
 
 {first}While you work
 - Test through the real entry point.
-- Commit after each step that works: only what is committed can be reviewed,
-  merged or kept when a run ends early.
+- Commit after each step that works, and only what builds and runs: only
+  what is committed can be reviewed, merged or kept when a run ends early.
+- A sub-team submits each piece that works for review; do not hold work back
+  for a larger one. Work joins the whole only by being accepted.
 - Keep your test and comparison scripts in your folder, not in /tmp.
 
 Bring the parts together as they arrive
-- After each piece of work you accept, build and run the whole and check the
-  joins against the examples in the contracts. Send a team back, or give it a
-  further task, then; do not wait for the last team.
+- Accept only work with which the whole still builds and runs; send back
+  what breaks it. After each piece of work you accept, build and run the
+  whole and check the joins against the examples in the contracts.
+- Give a team its next task as soon as you accepted its work; do not wait
+  for the last team, and do not wait idle: there is work of your own.
+- Once a sub-team has a folder, the code in it is that team's. Ask the team
+  for a change there; do not write it yourself.
 
 When you review
 - Judge the work against what was asked. Send it back for behaviour that is
